@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { AlertCircle, CheckCircle2, ChevronDown, ChevronUp, Loader2, Sparkles, X } from 'lucide-react'
+import { AlertCircle, ChevronDown, ChevronUp, Eye, FileText, Hash, Loader2, MapPin, X } from 'lucide-react'
 import { api } from '../../lib/api'
 import { useToast } from '../ui/Toast'
 
@@ -29,8 +29,50 @@ export type InstagramImportResult = {
   images_count: number
   source_url: string
   author?: string | null
+  scraper_tier?: string | null
+  metadata?: {
+    media_type?: string
+    location?: string | null
+    hashtags?: string[]
+    mentions?: string[]
+    likes_count?: number | null
+    comments_count?: number | null
+  }
   sources?: Array<{ type?: string; title: string; url: string }>
   fact_check_notes?: string[]
+}
+
+type InstagramPreviewData = {
+  shortcode: string
+  media_type?: 'image' | 'carousel' | 'video'
+  caption: string
+  author?: string | null
+  author_full_name?: string | null
+  taken_at?: string | null
+  location?: string | null
+  hashtags?: string[]
+  likes_count?: number | null
+  comments_count?: number | null
+  images: string[]
+  scraper_tier?: string
+}
+
+const TIER_LABELS: Record<string, string> = {
+  native_direct: 'Tier 1: Native SSR',
+  embed_captioned: 'Tier 2: Embed Publik',
+  native_web_api: 'Tier 3: Web API / GraphQL',
+  rapidapi: 'Tier 4: RapidAPI',
+  oembed: 'Tier 5: Meta oEmbed',
+}
+
+function isSupportedInstagramInput(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl)
+    const host = parsed.hostname.toLowerCase()
+    return ['instagram.com', 'www.instagram.com', 'm.instagram.com', 'instagr.am', 'www.instagr.am'].includes(host)
+  } catch {
+    return false
+  }
 }
 
 interface Props {
@@ -46,10 +88,42 @@ export function InstagramImportModal({ isOpen, onClose, onSuccess }: Props) {
   const [showManualCaption, setShowManualCaption] = useState(false)
   const [manualCaption, setManualCaption] = useState('')
   const [loading, setLoading] = useState(false)
-  const [step, setStep] = useState<'idle' | 'scraping' | 'optimizing' | 'writing'>('idle')
+  const [previewLoading, setPreviewLoading] = useState(false)
+  const [preview, setPreview] = useState<InstagramPreviewData | null>(null)
   const [errorMsg, setErrorMsg] = useState('')
 
   if (!isOpen) return null
+
+  const handlePreview = async () => {
+    const cleanUrl = url.trim()
+    if (!cleanUrl || !isSupportedInstagramInput(cleanUrl)) {
+      setErrorMsg('Masukkan tautan instagram.com atau instagr.am yang valid terlebih dahulu.')
+      return
+    }
+
+    setErrorMsg('')
+    setPreviewLoading(true)
+    try {
+      const res = await api.post<{ success: boolean; data: InstagramPreviewData }>(
+        '/admin/articles/preview-instagram',
+        { url: cleanUrl }
+      )
+      if (res.data?.success && res.data?.data) {
+        setPreview(res.data.data)
+        if (res.data.data.caption && !manualCaption.trim()) {
+          setManualCaption(res.data.data.caption)
+        }
+      }
+    } catch (err: any) {
+      const msg =
+        err.response?.data?.message ||
+        err.message ||
+        'Gagal mengambil pratinjau postingan Instagram.'
+      setErrorMsg(msg)
+    } finally {
+      setPreviewLoading(false)
+    }
+  }
 
   const handleGenerate = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -59,18 +133,13 @@ export function InstagramImportModal({ isOpen, onClose, onSuccess }: Props) {
       return
     }
 
-    if (!cleanUrl.includes('instagram.com')) {
-      setErrorMsg('Tautan harus berasal dari instagram.com (contoh: https://www.instagram.com/p/...).')
+    if (!isSupportedInstagramInput(cleanUrl)) {
+      setErrorMsg('Tautan harus berasal dari instagram.com atau instagr.am (contoh: https://www.instagram.com/p/...).')
       return
     }
 
     setErrorMsg('')
     setLoading(true)
-    setStep('scraping')
-
-    // Simulasi visual tahapan proses agar user memahami alur kerja
-    const timer1 = setTimeout(() => setStep('optimizing'), 2200)
-    const timer2 = setTimeout(() => setStep('writing'), 4500)
 
     try {
       const res = await api.post<{ success: boolean; data: InstagramImportResult }>(
@@ -84,7 +153,7 @@ export function InstagramImportModal({ isOpen, onClose, onSuccess }: Props) {
 
       if (res.data?.success && res.data?.data) {
         toast.success(
-          `Artikel berhasil digenerate! ${res.data.data.images_count} foto otomatis ditata ke galeri.`
+          `Artikel berhasil dibuat. ${res.data.data.images_count} foto ditata ke galeri.`
         )
         onSuccess(res.data.data)
         onClose()
@@ -92,8 +161,6 @@ export function InstagramImportModal({ isOpen, onClose, onSuccess }: Props) {
         throw new Error('Respon tidak valid dari server.')
       }
     } catch (err: any) {
-      clearTimeout(timer1)
-      clearTimeout(timer2)
       const msg =
         err.response?.data?.message ||
         err.message ||
@@ -101,20 +168,18 @@ export function InstagramImportModal({ isOpen, onClose, onSuccess }: Props) {
       setErrorMsg(msg)
       toast.error(msg)
     } finally {
-      clearTimeout(timer1)
-      clearTimeout(timer2)
       setLoading(false)
-      setStep('idle')
     }
   }
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs animate-in fade-in duration-200"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
+      aria-labelledby="instagram-import-title"
     >
-      <div className="relative w-full max-w-lg overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl transition-all dark:border-slate-800 dark:bg-slate-900">
+      <div className="relative w-full max-w-xl max-h-[92vh] overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
         {/* Header */}
         <div className="flex items-start justify-between p-5 pb-3">
           <div className="flex items-center gap-3">
@@ -122,19 +187,20 @@ export function InstagramImportModal({ isOpen, onClose, onSuccess }: Props) {
               <InstagramIcon className="h-5 w-5" />
             </div>
             <div>
-              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+              <h3 id="instagram-import-title" className="text-base font-bold text-slate-900 dark:text-white">
                 Import dari Instagram
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Ubah postingan atau reels Instagram menjadi draf berita sekolah.
+                Ubah postingan, carousel, reels, atau tautan share menjadi draf berita sekolah.
               </p>
             </div>
           </div>
           <button
             type="button"
-            disabled={loading}
+            aria-label="Tutup modal"
+            disabled={loading || previewLoading}
             onClick={onClose}
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800 dark:hover:text-slate-300"
+            className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800 dark:hover:text-slate-300"
           >
             <X className="h-5 w-5" />
           </button>
@@ -150,23 +216,109 @@ export function InstagramImportModal({ isOpen, onClose, onSuccess }: Props) {
           )}
 
           <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1.5">
-              Tautan Postingan / Reels Instagram
+            <label htmlFor="ig-url-input" className="block text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1.5">
+              Tautan Postingan / Reels / Share Instagram
             </label>
-            <input
-              type="url"
-              placeholder="https://www.instagram.com/p/DF..."
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              disabled={loading}
-              autoFocus
-              required
-              className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 outline-none transition focus:border-pink-500 focus:bg-white dark:border-slate-700 dark:bg-slate-800/80 dark:text-white dark:focus:border-pink-500"
-            />
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                id="ig-url-input"
+                type="url"
+                placeholder="https://www.instagram.com/p/... atau /share/p/..."
+                value={url}
+                onChange={(e) => {
+                  setUrl(e.target.value)
+                  if (preview) setPreview(null)
+                }}
+                disabled={loading || previewLoading}
+                autoFocus
+                required
+                className="min-h-[44px] flex-1 rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 outline-none transition focus:border-pink-500 focus:bg-white dark:border-slate-700 dark:bg-slate-800/80 dark:text-white dark:focus:border-pink-500"
+              />
+              <button
+                type="button"
+                disabled={loading || previewLoading || !url.trim()}
+                onClick={handlePreview}
+                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+              >
+                {previewLoading ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Memuat…
+                  </>
+                ) : (
+                  <>
+                    <Eye className="h-4 w-4" />
+                    Pratinjau
+                  </>
+                )}
+              </button>
+            </div>
             <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-              Bisa berupa foto tunggal, carousel multi-foto, atau reels video.
+              Mendukung foto tunggal, carousel multi-foto, reels, dan tautan pendek instagr.am.
             </p>
           </div>
+
+          {/* Preview Card */}
+          {preview && (
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5 dark:border-slate-800 dark:bg-slate-800/40">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-200">
+                  <span>{preview.author ? `@${preview.author}` : `Kode ${preview.shortcode}`}</span>
+                  {preview.media_type && (
+                    <span className="rounded-md bg-slate-200/80 px-2 py-0.5 text-[10px] uppercase tracking-wide text-slate-700 dark:bg-slate-700 dark:text-slate-200">
+                      {preview.media_type} ({preview.images.length} media)
+                    </span>
+                  )}
+                </div>
+                {preview.scraper_tier && (
+                  <span className="rounded-md bg-emerald-100 px-2 py-0.5 text-[10px] font-medium text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                    {TIER_LABELS[preview.scraper_tier] || preview.scraper_tier}
+                  </span>
+                )}
+              </div>
+
+              {preview.location && (
+                <div className="flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-400">
+                  <MapPin className="h-3.5 w-3.5 shrink-0" />
+                  <span>{preview.location}</span>
+                </div>
+              )}
+
+              {preview.caption && (
+                <p className="line-clamp-3 text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                  {preview.caption}
+                </p>
+              )}
+
+              {preview.hashtags && preview.hashtags.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Hash className="h-3 w-3 text-slate-400 shrink-0" />
+                  {preview.hashtags.slice(0, 6).map((tag) => (
+                    <span
+                      key={tag}
+                      className="rounded-md bg-white px-1.5 py-0.5 text-[10px] text-slate-600 border border-slate-200 dark:bg-slate-900 dark:border-slate-700 dark:text-slate-300"
+                    >
+                      #{tag}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {preview.images.length > 0 && (
+                <div className="grid grid-cols-4 gap-2 pt-1">
+                  {preview.images.slice(0, 4).map((imgUrl, index) => (
+                    <img
+                      key={imgUrl}
+                      src={imgUrl}
+                      alt={`Pratinjau media ${index + 1}`}
+                      className="h-16 w-full rounded-lg object-cover border border-slate-200 dark:border-slate-700"
+                      loading="lazy"
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           <div>
             <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1.5">
@@ -183,7 +335,7 @@ export function InstagramImportModal({ isOpen, onClose, onSuccess }: Props) {
                   type="button"
                   disabled={loading}
                   onClick={() => setTone(opt.id as any)}
-                  className={`flex flex-col items-center justify-center p-2.5 rounded-xl border text-center transition ${
+                  className={`flex min-h-[44px] flex-col items-center justify-center p-2.5 rounded-xl border text-center transition ${
                     tone === opt.id
                       ? 'border-pink-500 bg-pink-50/50 text-pink-700 font-semibold dark:bg-pink-950/30 dark:border-pink-500 dark:text-pink-300'
                       : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-850 dark:text-slate-400'
@@ -196,14 +348,14 @@ export function InstagramImportModal({ isOpen, onClose, onSuccess }: Props) {
             </div>
           </div>
 
-          {/* Collapsible Manual Caption (Sebagai alternatif jika link diproteksi) */}
+          {/* Collapsible Manual Caption */}
           <div className="rounded-xl border border-slate-200 bg-slate-50/50 dark:border-slate-800 dark:bg-slate-850/50">
             <button
               type="button"
               onClick={() => setShowManualCaption(!showManualCaption)}
-              className="flex w-full items-center justify-between p-3 text-left text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+              className="flex min-h-[44px] w-full items-center justify-between px-3 py-2 text-left text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
             >
-              <span>Opsi Tambahan: Tempel Caption Manual</span>
+              <span>Opsi Tambahan: Tempel atau Ubah Caption Manual</span>
               {showManualCaption ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
             </button>
             {showManualCaption && (
@@ -214,7 +366,7 @@ export function InstagramImportModal({ isOpen, onClose, onSuccess }: Props) {
                   value={manualCaption}
                   onChange={(e) => setManualCaption(e.target.value)}
                   disabled={loading}
-                  className="w-full rounded-lg border border-slate-300 bg-white p-2.5 text-xs text-slate-900 outline-none focus:border-pink-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                  className="mt-2 w-full rounded-lg border border-slate-300 bg-white p-2.5 text-xs text-slate-900 outline-none focus:border-pink-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
                 />
               </div>
             )}
@@ -234,16 +386,16 @@ export function InstagramImportModal({ isOpen, onClose, onSuccess }: Props) {
           <div className="flex items-center justify-end gap-2.5 pt-2">
             <button
               type="button"
-              disabled={loading}
+              disabled={loading || previewLoading}
               onClick={onClose}
-              className="rounded-xl px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+              className="min-h-[44px] rounded-xl px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
             >
               Batal
             </button>
             <button
               type="submit"
-              disabled={loading || !url.trim()}
-              className="inline-flex items-center gap-2 rounded-xl bg-pink-600 px-5 py-2 text-xs font-semibold text-white shadow-md transition hover:bg-pink-700 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
+              disabled={loading || previewLoading || !url.trim()}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-pink-600 px-5 py-2 text-xs font-semibold text-white shadow-md transition hover:bg-pink-700 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
             >
               {loading ? (
                 <>
@@ -252,8 +404,8 @@ export function InstagramImportModal({ isOpen, onClose, onSuccess }: Props) {
                 </>
               ) : (
                 <>
-                  <Sparkles className="h-4 w-4" />
-                  Import & Susun Berita
+                  <FileText className="h-4 w-4" />
+                  Import &amp; Susun Berita
                 </>
               )}
             </button>

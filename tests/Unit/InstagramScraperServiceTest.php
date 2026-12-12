@@ -2,6 +2,7 @@
 
 namespace Tests\Unit;
 
+use App\Services\Instagram\InstagramFetcher;
 use App\Services\Instagram\InstagramParser;
 use App\Services\InstagramScraperService;
 use PHPUnit\Framework\TestCase;
@@ -160,5 +161,73 @@ HTML;
         $this->assertFalse(InstagramParser::isAllowedImageUrl('http://scontent.cdninstagram.com/image.jpg'));
         $this->assertFalse(InstagramParser::isAllowedImageUrl('https://cdninstagram.com.evil.example/image.jpg'));
         $this->assertFalse(InstagramParser::isAllowedImageUrl('https://user@scontent.cdninstagram.com/image.jpg'));
+    }
+
+    public function test_supports_share_and_short_instagram_urls(): void
+    {
+        $this->assertTrue(InstagramParser::isSupportedUrl('https://www.instagram.com/share/p/BA123xyz/'));
+        $this->assertTrue(InstagramParser::isSupportedUrl('https://www.instagram.com/share/reel/BA123xyz'));
+        $this->assertTrue(InstagramParser::isSupportedUrl('https://instagr.am/p/DF123abc/'));
+        $this->assertTrue(InstagramParser::isShareOrShortUrl('https://instagr.am/p/DF123abc/'));
+        $this->assertFalse(InstagramParser::isSupportedUrl('https://evil.example/share/p/BA123xyz/'));
+        $this->assertSame('reel', InstagramParser::extractCanonicalType('https://www.instagram.com/reels/ReelCode9/'));
+        $this->assertSame('p', InstagramParser::extractCanonicalType('https://www.instagram.com/p/DF123abc/'));
+    }
+
+    public function test_parses_rich_metadata_and_embed_captioned_html(): void
+    {
+        $parser = new InstagramParser;
+        $payload = [
+            'data' => [
+                'xdt_shortcode_media' => [
+                    'caption' => ['text' => 'Lomba Pramuka #pramuka #prestasi bersama @osis_smansage'],
+                    'owner' => ['username' => 'smansage', 'full_name' => 'SMAN 1 Gedeg'],
+                    'location' => ['name' => 'Mojokerto, Jawa Timur'],
+                    'like_count' => 120,
+                    'comment_count' => 14,
+                    'is_video' => true,
+                    'display_url' => 'https://scontent.cdninstagram.com/v/t51.82787-15/reel_cover.jpg',
+                ],
+            ],
+        ];
+
+        $parsed = $parser->parseInstagramResponse($payload, 'Reel99');
+        $this->assertSame('video', $parsed['media_type']);
+        $this->assertSame('SMAN 1 Gedeg', $parsed['author_full_name']);
+        $this->assertSame('Mojokerto, Jawa Timur', $parsed['location']);
+        $this->assertSame(['pramuka', 'prestasi'], $parsed['hashtags']);
+        $this->assertSame(['osis_smansage'], $parsed['mentions']);
+        $this->assertSame(120, $parsed['likes_count']);
+        $this->assertSame(14, $parsed['comments_count']);
+        $this->assertSame('https://scontent.cdninstagram.com/v/t51.82787-15/reel_cover.jpg', $parsed['video_poster_url']);
+
+        $embedHtml = <<<'HTML'
+<html><body>
+  <span class="UsernameText">@humas_sekolah</span>
+  <img class="EmbeddedMediaImage" src="https://scontent.cdninstagram.com/v/t51.82787-15/embed_photo.jpg" />
+  <div class="Caption">humas_sekolah Kegiatan apel pagi berjalan tertib #apelpagi View all 12 comments</div>
+</body></html>
+HTML;
+
+        $embedParsed = $parser->parseEmbedHtml($embedHtml, 'Embed123');
+        $this->assertSame('humas_sekolah', $embedParsed['author']);
+        $this->assertSame('Kegiatan apel pagi berjalan tertib #apelpagi', $embedParsed['caption']);
+        $this->assertSame(['apelpagi'], $embedParsed['hashtags']);
+        $this->assertCount(1, $embedParsed['images']);
+    }
+
+    public function test_proxy_url_validation_blocks_ssrf_targets(): void
+    {
+        $this->assertSame('https://proxy.example.com:8443', InstagramFetcher::validateProxyUrl('https://proxy.example.com:8443'));
+        $this->assertNull(InstagramFetcher::validateProxyUrl('   '));
+
+        $this->expectException(\InvalidArgumentException::class);
+        InstagramFetcher::validateProxyUrl('http://127.0.0.1:8080');
+    }
+
+    public function test_proxy_url_validation_blocks_private_network_ips(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        InstagramFetcher::validateProxyUrl('http://169.254.169.254:80');
     }
 }

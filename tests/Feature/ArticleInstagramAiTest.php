@@ -168,4 +168,50 @@ class ArticleInstagramAiTest extends TestCase
         $bulkResponse->assertOk();
         $this->assertSame(1, $bulkResponse->json('count'));
     }
+
+    public function test_can_preview_instagram_post_via_embed_fallback_and_share_url(): void
+    {
+        $admin = User::factory()->create(['role' => 'admin']);
+        Sanctum::actingAs($admin);
+
+        $embedHtml = <<<'HTML'
+<html><body>
+  <span class="UsernameText">@sman1gedeg</span>
+  <img class="EmbeddedMediaImage" src="https://scontent.cdninstagram.com/v/t51.82787-15/embed_slide1.jpg" />
+  <div class="Caption">sman1gedeg Dokumentasi seminar literasi digital #literasi</div>
+</body></html>
+HTML;
+
+        Http::fake([
+            'https://www.instagram.com/share/p/*' => Http::response('', 302, [
+                'Location' => 'https://www.instagram.com/p/EmbedShare99/',
+            ]),
+            'https://www.instagram.com/p/EmbedShare99/' => Http::response('', 403),
+            'https://www.instagram.com/p/EmbedShare99/embed/captioned/' => Http::response($embedHtml, 200),
+        ]);
+
+        $response = $this->postJson('/api/v1/admin/articles/preview-instagram', [
+            'url' => 'https://www.instagram.com/share/p/abc123/',
+        ]);
+
+        $response->assertOk()
+            ->assertJsonPath('success', true)
+            ->assertJsonPath('data.shortcode', 'EmbedShare99')
+            ->assertJsonPath('data.author', 'sman1gedeg')
+            ->assertJsonPath('data.scraper_tier', 'embed_captioned')
+            ->assertJsonPath('data.hashtags.0', 'literasi');
+    }
+
+    public function test_public_settings_never_expose_instagram_proxy_or_cookie(): void
+    {
+        Setting::setValue('instagram_proxy_url', 'http://proxy.example.com:8080');
+        Setting::setValue('instagram_session_cookie', 'secret-session-cookie');
+
+        $response = $this->getJson('/api/v1/settings/public');
+        $response->assertOk();
+
+        $json = $response->json();
+        $this->assertArrayNotHasKey('instagram_proxy_url', $json);
+        $this->assertArrayNotHasKey('instagram_session_cookie', $json);
+    }
 }

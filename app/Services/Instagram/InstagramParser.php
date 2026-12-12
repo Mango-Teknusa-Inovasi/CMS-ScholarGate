@@ -23,14 +23,70 @@ class InstagramParser
             return null;
         }
 
-        return preg_match('#^/(?:p|reel|tv)/([A-Za-z0-9_-]+)/?$#i', (string) ($parts['path'] ?? ''), $matches)
+        return preg_match('#^/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)/?$#i', (string) ($parts['path'] ?? ''), $matches)
             ? $matches[1]
             : null;
     }
 
+    /**
+     * Cek apakah URL merupakan tautan Instagram yang didukung (termasuk /share/ dan instagr.am).
+     */
+    public static function isSupportedUrl(string $url): bool
+    {
+        if (self::extractShortcode($url) !== null) {
+            return true;
+        }
+
+        return self::isShareOrShortUrl($url);
+    }
+
+    /**
+     * Deteksi URL pendek/share Instagram yang perlu resolusi redirect sebelum ekstraksi shortcode.
+     */
+    public static function isShareOrShortUrl(string $url): bool
+    {
+        $parts = parse_url(trim($url));
+        if (! is_array($parts)
+            || ! in_array(strtolower((string) ($parts['scheme'] ?? '')), ['http', 'https'], true)
+            || isset($parts['user'])
+            || isset($parts['pass'])) {
+            return false;
+        }
+
+        $host = strtolower(rtrim((string) ($parts['host'] ?? ''), '.'));
+        $path = (string) ($parts['path'] ?? '');
+
+        if (in_array($host, ['instagr.am', 'www.instagr.am'], true)) {
+            return preg_match('#^/(?:p|reel|reels|tv|share)/#i', $path) === 1;
+        }
+
+        if (self::isInstagramHost($host)) {
+            return preg_match('#^/share/(?:p|reel|reels|tv)/[A-Za-z0-9_-]+/?$#i', $path) === 1;
+        }
+
+        return false;
+    }
+
+    /**
+     * Tentukan tipe path kanonik ('p', 'reel', atau 'tv') dari URL.
+     */
+    public static function extractCanonicalType(string $url): string
+    {
+        $path = (string) parse_url(trim($url), PHP_URL_PATH);
+        if (preg_match('#^/(?:share/)?(reel|reels|tv)/#i', $path, $matches)) {
+            return strtolower($matches[1]) === 'reels' ? 'reel' : strtolower($matches[1]);
+        }
+
+        return 'p';
+    }
+
     public static function isInstagramHost(string $host): bool
     {
-        return in_array(strtolower(rtrim($host, '.')), ['instagram.com', 'www.instagram.com', 'm.instagram.com'], true);
+        return in_array(
+            strtolower(rtrim($host, '.')),
+            ['instagram.com', 'www.instagram.com', 'm.instagram.com', 'instagr.am', 'www.instagr.am'],
+            true
+        );
     }
 
     public static function isAllowedImageUrl(string $url): bool
@@ -270,11 +326,148 @@ class InstagramParser
     }
 
     /**
+     * Ekstrak hashtag dan mention dari teks caption.
+     *
+     * @return array{hashtags: list<string>, mentions: list<string>}
+     */
+    public function extractCaptionEntities(string $caption): array
+    {
+        $hashtags = [];
+        if (preg_match_all('/#([\p{L}\p{N}_]{1,64})/u', $caption, $mTags)) {
+            $hashtags = array_values(array_unique($mTags[1]));
+        }
+
+        $mentions = [];
+        if (preg_match_all('/(?<![A-Za-z0-9._])@([A-Za-z0-9._]{1,30})/u', $caption, $mMentions)) {
+            $mentions = array_values(array_unique(array_map(
+                static fn (string $u): string => rtrim($u, '.'),
+                $mMentions[1]
+            )));
+            $mentions = array_values(array_filter($mentions, static fn (string $u): bool => $u !== ''));
+        }
+
+        return [
+            'hashtags' => $hashtags,
+            'mentions' => $mentions,
+        ];
+    }
+
+    /**
+     * Parse halaman publik /p/{shortcode}/embed/captioned/ menjadi struktur standar.
+     *
+     * @return array<string, mixed>
+     */
+    public function parseEmbedHtml(string $html, string $shortcode): array
+    {
+        $caption = '';
+        $author = null;
+        $authorFullName = null;
+        $likesCount = null;
+        $commentsCount = null;
+        $images = [];
+
+        if (class_exists(\DOMDocument::class)) {
+            $previous = libxml_use_internal_errors(true);
+            try {
+                $dom = new \DOMDocument;
+                if ($dom->loadHTML('<?xml encoding="UTF-8">'.$html, LIBXML_NONET | LIBXML_NOWARNING | LIBXML_NOERROR)) {
+                    $xpath = new \DOMXPath($dom);
+
+                    $captionNodes = $xpath->query('//*[contains(concat(" ", normalize-space(@class), " "), " Caption ")]');
+                    if ($captionNodes && $captionNodes->length > 0) {
+                        $rawCaption = trim((string) $captionNodes->item(0)?->textContent);
+                        // Hapus prefix username dan suffix "View all X comments" jika ada
+                        $rawCaption = preg_replace('/\s*View all\s+[\d,.]+\s+comments\s*$/iu', '', $rawCaption) ?? $rawCaption;
+                        $caption = trim($rawCaption);
+                    }
+
+                    $usernameNodes = $xpath->query('//*[contains(concat(" ", normalize-space(@class), " "), " UsernameText ")]');
+                    if ($usernameNodes && $usernameNodes->length > 0) {
+                        $candidate = ltrim(trim((string) $usernameNodes->item(0)?->textContent), '@');
+                        if ($candidate !== '') {
+                            $author = $candidate;
+                        }
+                    }
+
+                    $imgNodes = $xpath->query('//img[contains(concat(" ", normalize-space(@class), " "), " EmbeddedMediaImage ")]');
+                    if ($imgNodes) {
+                        foreach ($imgNodes as $imgNode) {
+                            if ($imgNode instanceof \DOMElement) {
+                                $src = trim($imgNode->getAttribute('src'));
+                                if ($src !== '') {
+                                    $images[] = html_entity_decode($src, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+                                }
+                            }
+                        }
+                    }
+                }
+            } finally {
+                libxml_clear_errors();
+                libxml_use_internal_errors($previous);
+            }
+        }
+
+        // Embed page juga sering menyisipkan JSON SSR (contextJSON / timeSliceImpl)
+        $targetMedia = $this->findTargetMediaInJson($html, $shortcode);
+        if ($targetMedia) {
+            $fromJson = $this->parseInstagramResponse($targetMedia, $shortcode);
+            if ($fromJson['caption'] !== '' && $caption === '') {
+                $caption = $fromJson['caption'];
+            }
+            if (! empty($fromJson['author'])) {
+                $author = $fromJson['author'];
+            }
+            if (! empty($fromJson['author_full_name'])) {
+                $authorFullName = $fromJson['author_full_name'];
+            }
+            if (! empty($fromJson['images'])) {
+                $images = array_merge($fromJson['images'], $images);
+            }
+            $likesCount = $fromJson['likes_count'] ?? null;
+            $commentsCount = $fromJson['comments_count'] ?? null;
+        }
+
+        if ($images === []) {
+            $images = $this->extractImagesFromHtml($html);
+        } else {
+            $images = $this->filterPostImages($images);
+        }
+
+        if ($author && $caption !== '' && str_starts_with($caption, $author)) {
+            $caption = trim(substr($caption, strlen($author)));
+        }
+
+        $entities = $this->extractCaptionEntities($caption);
+        $mediaType = count($images) > 1 ? 'carousel' : 'image';
+
+        return [
+            'shortcode' => $shortcode,
+            'media_type' => $mediaType,
+            'caption' => trim($caption),
+            'author' => $author,
+            'author_full_name' => $authorFullName,
+            'taken_at' => $targetMedia ? ($this->parseInstagramResponse($targetMedia, $shortcode)['taken_at'] ?? null) : null,
+            'location' => $targetMedia ? ($this->parseInstagramResponse($targetMedia, $shortcode)['location'] ?? null) : null,
+            'hashtags' => $entities['hashtags'],
+            'mentions' => $entities['mentions'],
+            'likes_count' => $likesCount,
+            'comments_count' => $commentsCount,
+            'video_poster_url' => null,
+            'images' => $images,
+        ];
+    }
+
+    /**
      * Parsing struktur JSON beragam dari penyedia scraper Instagram.
      */
     public function parseInstagramResponse(array $data, string $shortcode): array
     {
-        $payload = $data['data'] ?? $data['items'][0] ?? $data['graphql']['shortcode_media'] ?? $data;
+        $payload = $data['data']['xdt_shortcode_media']
+            ?? $data['data']['xdt_api__v1__media__shortcode__web_info']['items'][0]
+            ?? $data['data']
+            ?? $data['items'][0]
+            ?? $data['graphql']['shortcode_media']
+            ?? $data;
 
         $caption = '';
         if (isset($payload['caption'])) {
@@ -290,10 +483,13 @@ class InstagramParser
         }
 
         $author = null;
+        $authorFullName = null;
         if (! empty($payload['user']['username'])) {
             $author = (string) $payload['user']['username'];
+            $authorFullName = ! empty($payload['user']['full_name']) ? (string) $payload['user']['full_name'] : null;
         } elseif (! empty($payload['owner']['username'])) {
             $author = (string) $payload['owner']['username'];
+            $authorFullName = ! empty($payload['owner']['full_name']) ? (string) $payload['owner']['full_name'] : null;
         } elseif (! empty($payload['author_name'])) {
             $author = (string) $payload['author_name'];
         }
@@ -302,6 +498,27 @@ class InstagramParser
         $timestamp = $payload['taken_at'] ?? $payload['taken_at_timestamp'] ?? $payload['created_time'] ?? null;
         if ($timestamp && is_numeric($timestamp)) {
             $takenAt = date('Y-m-d H:i:s', (int) $timestamp);
+        }
+
+        $location = null;
+        if (! empty($payload['location']['name'])) {
+            $location = trim((string) $payload['location']['name']);
+        }
+
+        $likesCount = null;
+        if (isset($payload['like_count']) && is_numeric($payload['like_count'])) {
+            $likesCount = (int) $payload['like_count'];
+        } elseif (isset($payload['edge_media_preview_like']['count']) && is_numeric($payload['edge_media_preview_like']['count'])) {
+            $likesCount = (int) $payload['edge_media_preview_like']['count'];
+        }
+
+        $commentsCount = null;
+        if (isset($payload['comment_count']) && is_numeric($payload['comment_count'])) {
+            $commentsCount = (int) $payload['comment_count'];
+        } elseif (isset($payload['edge_media_to_parent_comment']['count']) && is_numeric($payload['edge_media_to_parent_comment']['count'])) {
+            $commentsCount = (int) $payload['edge_media_to_parent_comment']['count'];
+        } elseif (isset($payload['edge_media_to_comment']['count']) && is_numeric($payload['edge_media_to_comment']['count'])) {
+            $commentsCount = (int) $payload['edge_media_to_comment']['count'];
         }
 
         $images = [];
@@ -349,11 +566,34 @@ class InstagramParser
             }
         }
 
+        $isVideo = ! empty($payload['is_video'])
+            || ! empty($payload['video_versions'])
+            || ! empty($payload['video_url'])
+            || ((int) ($payload['media_type'] ?? 0) === 2);
+
+        $mediaType = 'image';
+        if (count($filteredImages) > 1 || ! empty($payload['carousel_media']) || ! empty($payload['edge_sidecar_to_children']['edges'])) {
+            $mediaType = 'carousel';
+        } elseif ($isVideo) {
+            $mediaType = 'video';
+        }
+
+        $videoPosterUrl = $isVideo ? ($filteredImages[0] ?? null) : null;
+        $entities = $this->extractCaptionEntities($caption);
+
         return [
             'shortcode' => $shortcode,
+            'media_type' => $mediaType,
             'caption' => trim($caption),
             'author' => $author,
+            'author_full_name' => $authorFullName,
             'taken_at' => $takenAt,
+            'location' => $location,
+            'hashtags' => $entities['hashtags'],
+            'mentions' => $entities['mentions'],
+            'likes_count' => $likesCount,
+            'comments_count' => $commentsCount,
+            'video_poster_url' => $videoPosterUrl,
             'images' => $filteredImages,
         ];
     }

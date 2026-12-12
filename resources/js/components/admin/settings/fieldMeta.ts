@@ -152,6 +152,11 @@ export const fieldMeta: Record<string, FieldMeta> = {
     hint: 'Opsional: Nilai sessionid dari browser untuk scraping akun Instagram privat atau bypass pembatasan.',
     group: 'ai',
   },
+  instagram_proxy_url: {
+    label: 'Instagram Proxy URL (Opsional)',
+    hint: 'Opsional: URL proxy publik (http://, https://, atau socks5://) untuk rotasi IP scraper. Host lokal/internal ditolak otomatis.',
+    group: 'ai',
+  },
   instagram_scraper_api_key: {
     label: 'Instagram Scraper API Key (RapidAPI - Cadangan Opsional)',
     hint: 'Opsional: Kunci RapidAPI hanya jika ingin menggunakan layanan eksternal sebagai cadangan.',

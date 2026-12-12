@@ -103,7 +103,10 @@ Route::prefix('v1')->group(function () {
             // Articles
             Route::get('/articles', [ArticleAdminController::class, 'index']);
             Route::post('/articles', [ArticleAdminController::class, 'store']);
-            Route::post('/articles/generate-from-instagram', [ArticleAiController::class, 'fromInstagram']);
+            Route::post('/articles/preview-instagram', [ArticleAiController::class, 'previewInstagram'])
+                ->middleware('throttle:20,1');
+            Route::post('/articles/generate-from-instagram', [ArticleAiController::class, 'fromInstagram'])
+                ->middleware('throttle:15,1');
             Route::post('/ai/test-connection', [ArticleAiController::class, 'testConnection']);
             Route::post('/ai/ask', [ArticleAiController::class, 'ask']);
             Route::post('/ai/generate-article-prompt', [ArticleAiController::class, 'fromPrompt']);

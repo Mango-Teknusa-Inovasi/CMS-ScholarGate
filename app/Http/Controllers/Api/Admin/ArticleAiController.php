@@ -5,12 +5,50 @@ namespace App\Http\Controllers\Api\Admin;
 use App\Http\Controllers\Controller;
 use App\Services\Instagram\InstagramParser;
 use App\Services\InstagramArticleImportService;
+use App\Services\InstagramScraperService;
 use App\Services\OpenAiArticleService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 class ArticleAiController extends Controller
 {
+    /**
+     * Pratinjau metadata & gambar postingan Instagram sebelum generate artikel.
+     */
+    public function previewInstagram(Request $request, InstagramScraperService $scraper): JsonResponse
+    {
+        $request->validate([
+            'url' => ['required', 'string', 'url'],
+        ], [
+            'url.required' => 'Tautan postingan Instagram wajib diisi.',
+            'url.url' => 'Format tautan Instagram tidak valid.',
+        ]);
+
+        $url = $request->string('url')->toString();
+        if (! InstagramParser::isSupportedUrl($url)) {
+            return response()->json([
+                'message' => 'Masukkan tautan postingan Instagram yang valid (contoh: https://www.instagram.com/p/...).',
+            ], 422);
+        }
+
+        try {
+            $data = $scraper->fetchPost($url);
+
+            return response()->json([
+                'success' => true,
+                'data' => $data,
+            ]);
+        } catch (\InvalidArgumentException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        } catch (\Throwable $e) {
+            report($e);
+
+            return response()->json([
+                'message' => 'Gagal mengambil pratinjau tautan Instagram. Anda tetap dapat mengisi caption secara manual.',
+            ], 502);
+        }
+    }
+
     /**
      * Generate draf artikel berita dari tautan postingan Instagram.
      */
@@ -26,7 +64,7 @@ class ArticleAiController extends Controller
         ]);
 
         $url = $request->string('url')->toString();
-        if (! InstagramParser::extractShortcode($url)) {
+        if (! InstagramParser::isSupportedUrl($url)) {
             return response()->json([
                 'message' => 'Masukkan tautan postingan Instagram yang valid (contoh: https://www.instagram.com/p/...).',
             ], 422);

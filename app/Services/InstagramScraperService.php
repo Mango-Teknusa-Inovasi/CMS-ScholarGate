@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\Log;
 class InstagramScraperService
 {
     private InstagramParser $parser;
+
     private InstagramFetcher $fetcher;
 
     public function __construct(
@@ -29,70 +30,95 @@ class InstagramScraperService
     }
 
     /**
-     * Ambil detail postingan dari Instagram (caption, foto single/carousel, author).
+     * Ambil detail postingan dari Instagram dengan pipeline 5-tier & diagnostik.
      *
      * Prioritas Eksekusi:
-     * 1. Native Direct Scraper (Zero API Key, tanpa batasan kuota RapidAPI).
-     * 2. Native Web API dengan App ID & optional Session Cookie (untuk bypass & akun private).
-     * 3. RapidAPI Scraper (sebagai fallback jika dikonfigurasi).
-     * 4. Meta oEmbed API (publik fallback).
+     * 1. Native Direct Scraper (SSR JSON + OpenGraph, zero API key).
+     * 2. Public Embed Captioned Scraper (/p/{shortcode}/embed/captioned/).
+     * 3. Native Web API & GraphQL (dengan opsional Session Cookie & Proxy).
+     * 4. RapidAPI Scraper (opsional fallback jika dikonfigurasi).
+     * 5. Meta oEmbed API (publik fallback).
      *
-     * @return array{shortcode: string, caption: string, author: ?string, taken_at: ?string, images: array<string>}
+     * @return array<string, mixed>
      */
     public function fetchPost(string $url): array
     {
-        $shortcode = self::extractShortcode($url);
+        if (! InstagramParser::isSupportedUrl($url)) {
+            throw new \InvalidArgumentException('URL Instagram tidak valid. Pastikan format tautan berupa postingan, reels, atau tautan share Instagram (contoh: https://www.instagram.com/p/...).');
+        }
+
+        $proxyUrl = $this->resolveConfiguredProxy();
+        $targetUrl = $url;
+
+        if (InstagramParser::isShareOrShortUrl($url)) {
+            $targetUrl = $this->fetcher->resolveShareUrl($url, $proxyUrl);
+        }
+
+        $shortcode = self::extractShortcode($targetUrl);
         if (! $shortcode) {
-            throw new \InvalidArgumentException('URL Instagram tidak valid. Pastikan format tautan berupa postingan atau reels Instagram (contoh: https://www.instagram.com/p/...).');
+            throw new \InvalidArgumentException('Shortcode postingan Instagram tidak dapat diekstrak dari tautan tersebut.');
         }
 
-        // TIER 1: Native Direct Scraper
-        try {
-            $nativeData = $this->fetcher->fetchNativePost($url, $shortcode);
-            if (! empty($nativeData['images']) || ! empty($nativeData['caption'])) {
-                return $nativeData;
-            }
-        } catch (\Throwable $e) {
-            Log::info("Instagram native direct scraper failed for {$shortcode}: ".$e->getMessage());
-        }
-
-        // TIER 2: Native Web API
+        $diagnostics = [];
         $sessionCookie = trim((string) Setting::getValue('instagram_session_cookie', ''));
-        try {
-            $webApiData = $this->fetcher->fetchNativeWebApi($url, $shortcode, $sessionCookie ?: null);
-            if (! empty($webApiData['images']) || ! empty($webApiData['caption'])) {
-                return $webApiData;
-            }
-        } catch (\Throwable $e) {
-            Log::info("Instagram native web API failed for {$shortcode}: ".$e->getMessage());
-        }
-
-        // TIER 3: RapidAPI Fallback
         $apiKey = trim((string) Setting::getValue('instagram_scraper_api_key', env('RAPIDAPI_KEY', '')));
         $host = trim((string) Setting::getValue('instagram_scraper_api_host', 'instagram-scraper-stable-api.p.rapidapi.com'));
 
+        $tiers = [
+            'native_direct' => fn (): array => $this->fetcher->fetchNativePost($targetUrl, $shortcode, $proxyUrl),
+            'embed_captioned' => fn (): array => $this->fetcher->fetchFromEmbed($shortcode, $proxyUrl),
+            'native_web_api' => fn (): array => $this->fetcher->fetchNativeWebApi($targetUrl, $shortcode, $sessionCookie ?: null, $proxyUrl),
+        ];
+
         if ($apiKey !== '') {
+            $tiers['rapidapi'] = fn (): array => $this->fetcher->fetchFromRapidApi($host, $apiKey, $shortcode, $targetUrl, $proxyUrl);
+        }
+
+        $tiers['oembed'] = fn (): array => $this->fetcher->fetchFromOembed($targetUrl, $shortcode, $proxyUrl);
+
+        foreach ($tiers as $tierName => $runner) {
             try {
-                $rapidData = $this->fetcher->fetchFromRapidApi($host, $apiKey, $shortcode, $url);
-                if (! empty($rapidData['images']) || ! empty($rapidData['caption'])) {
-                    return $rapidData;
+                $data = $runner();
+                $hasContent = ! empty($data['images']) || ! empty($data['caption']);
+                if ($hasContent) {
+                    $diagnostics[] = ['tier' => $tierName, 'status' => 'hit'];
+                    $data['scraper_tier'] = $tierName;
+                    $data['tier_diagnostics'] = $diagnostics;
+                    $data['resolved_url'] = $targetUrl;
+
+                    return $data;
                 }
+                $diagnostics[] = ['tier' => $tierName, 'status' => 'empty'];
             } catch (\Throwable $e) {
-                Log::warning('RapidAPI Instagram scraper error: '.$e->getMessage().', trying fallback...');
+                $safeMessage = $this->redactSecrets($e->getMessage(), $sessionCookie, $apiKey, $proxyUrl);
+                $diagnostics[] = ['tier' => $tierName, 'status' => 'error'];
+                Log::info("Instagram {$tierName} scraper failed for {$shortcode}: {$safeMessage}");
             }
         }
 
-        // TIER 4: Meta oEmbed Publik Fallback
-        try {
-            $fallback = $this->fetcher->fetchFromOembed($url, $shortcode);
-            if (! empty($fallback['caption']) || ! empty($fallback['images'])) {
-                return $fallback;
-            }
-        } catch (\Throwable $e) {
-            Log::info('Instagram oembed fallback failed: '.$e->getMessage());
+        throw new \RuntimeException('Gagal mengambil data dari tautan Instagram ini secara otomatis. Akun mungkin diproteksi (private) atau dibatasi oleh Instagram. Anda dapat memasukkan teks caption secara manual di form atau mengisi Cookie Instagram / Proxy di Pengaturan.');
+    }
+
+    private function resolveConfiguredProxy(): ?string
+    {
+        $rawProxy = trim((string) Setting::getValue('instagram_proxy_url', ''));
+        if ($rawProxy === '') {
+            return null;
         }
 
-        throw new \RuntimeException('Gagal mengambil data dari tautan Instagram ini secara otomatis. Akun mungkin diproteksi (private) atau dibatasi oleh Instagram. Anda dapat memasukkan teks caption secara manual di form atau mengisi Cookie Instagram di Pengaturan.');
+        return InstagramFetcher::validateProxyUrl($rawProxy);
+    }
+
+    private function redactSecrets(string $message, string $sessionCookie, string $apiKey, ?string $proxyUrl): string
+    {
+        $redacted = $message;
+        foreach ([$sessionCookie, $apiKey, (string) $proxyUrl] as $secret) {
+            if ($secret !== '') {
+                $redacted = str_replace($secret, '[REDACTED]', $redacted);
+            }
+        }
+
+        return $redacted;
     }
 
     public function fetchNativePost(string $url, string $shortcode): array

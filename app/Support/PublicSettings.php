@@ -78,6 +78,7 @@ class PublicSettings
         'instagram_scraper_api_key',
         'instagram_scraper_api_host',
         'instagram_session_cookie',
+        'instagram_proxy_url',
         // Socialite / OIDC Auth Secrets & Endpoints
         'auth_social_google_client_id',
         'auth_social_google_client_secret',

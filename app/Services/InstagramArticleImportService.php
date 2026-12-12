@@ -4,6 +4,8 @@ namespace App\Services;
 
 use App\Models\Category;
 use App\Models\Media;
+use App\Models\Setting;
+use App\Services\Instagram\InstagramFetcher;
 use App\Services\Instagram\InstagramParser;
 use App\Support\MediaStorage;
 use Illuminate\Support\Facades\Http;
@@ -28,10 +30,11 @@ class InstagramArticleImportService
     {
         // 1. Ambil data dari Instagram
         $caption = trim((string) ($options['manual_caption'] ?? ''));
-        $shortcode = InstagramScraperService::extractShortcode($url);
-        if (! $shortcode) {
+        if (! InstagramParser::isSupportedUrl($url)) {
             throw new \InvalidArgumentException('Tautan postingan Instagram tidak valid.');
         }
+
+        $shortcode = InstagramScraperService::extractShortcode($url) ?? 'ig-'.Str::lower(Str::random(8));
 
         try {
             $scraped = $this->scraper->fetchPost($url);
@@ -41,15 +44,23 @@ class InstagramArticleImportService
             }
             $scraped = [
                 'shortcode' => $shortcode,
+                'media_type' => 'image',
                 'caption' => '',
                 'author' => null,
+                'author_full_name' => null,
                 'taken_at' => null,
+                'location' => null,
+                'hashtags' => [],
+                'mentions' => [],
+                'likes_count' => null,
+                'comments_count' => null,
+                'scraper_tier' => 'manual',
                 'images' => [],
             ];
         }
 
         if ($caption === '') {
-            $caption = trim((string) $scraped['caption']);
+            $caption = trim((string) ($scraped['caption'] ?? ''));
         }
 
         if ($caption === '' && empty($scraped['images'])) {
@@ -59,17 +70,28 @@ class InstagramArticleImportService
         // 2. Download dan simpan gambar-gambar dari Instagram ke Media Library
         $localImages = [];
         $shortcode = $scraped['shortcode'] ?: $shortcode;
+        $proxyUrl = null;
+        $rawProxy = trim((string) Setting::getValue('instagram_proxy_url', ''));
+        if ($rawProxy !== '') {
+            $proxyUrl = InstagramFetcher::validateProxyUrl($rawProxy);
+        }
 
-        foreach (array_slice($scraped['images'], 0, 10) as $idx => $remoteImgUrl) {
+        foreach (array_slice($scraped['images'] ?? [], 0, 10) as $idx => $remoteImgUrl) {
             try {
                 if (! InstagramParser::isAllowedImageUrl((string) $remoteImgUrl)) {
                     continue;
                 }
 
-                $response = Http::timeout(20)
-                    ->withOptions(['allow_redirects' => false])
+                $httpOptions = ['allow_redirects' => false];
+                if ($proxyUrl !== null) {
+                    $httpOptions['proxy'] = $proxyUrl;
+                }
+
+                $response = Http::connectTimeout(5)
+                    ->timeout(20)
+                    ->withOptions($httpOptions)
                     ->withHeaders([
-                        'User-Agent' => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+                        'User-Agent' => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
                         'Accept' => 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
                     ])
                     ->get($remoteImgUrl);
@@ -125,12 +147,17 @@ class InstagramArticleImportService
         }
 
         // 4. Generate Artikel menggunakan OpenAI
+        $contextCaption = $caption;
+        if (! empty($scraped['location'])) {
+            $contextCaption .= "\n\nLokasi: ".$scraped['location'];
+        }
+
         $aiResult = $this->aiService->generateArticle([
-            'caption' => $caption,
+            'caption' => $contextCaption,
             'image_count' => count($localImages),
             'tone' => $options['tone'] ?? 'formal_news',
-            'author' => $scraped['author'],
-            'date' => $scraped['taken_at'],
+            'author' => $scraped['author'] ?? null,
+            'date' => $scraped['taken_at'] ?? null,
         ]);
 
         // 5. Penataan Gambar (Carousel / Multiple Images)
@@ -257,8 +284,17 @@ HTML;
             'meta_description' => $aiResult['meta_description'],
             'images_count' => count($localImages),
             'images' => $localImages,
-            'source_url' => $url,
-            'author' => $scraped['author'],
+            'source_url' => $scraped['resolved_url'] ?? $url,
+            'author' => $scraped['author'] ?? null,
+            'scraper_tier' => $scraped['scraper_tier'] ?? null,
+            'metadata' => [
+                'media_type' => $scraped['media_type'] ?? 'image',
+                'location' => $scraped['location'] ?? null,
+                'hashtags' => $scraped['hashtags'] ?? [],
+                'mentions' => $scraped['mentions'] ?? [],
+                'likes_count' => $scraped['likes_count'] ?? null,
+                'comments_count' => $scraped['comments_count'] ?? null,
+            ],
             'sources' => array_merge($aiResult['sources'] ?? [], [[
                 'type' => 'Instagram',
                 'title' => 'Sumber materi Instagram',

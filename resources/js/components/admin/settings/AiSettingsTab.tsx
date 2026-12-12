@@ -76,14 +76,21 @@ export function AiSettingsTab({
           </h2>
         </div>
         <p className="mb-4 text-xs text-subtle leading-relaxed">
-          CMS kini dilengkapi <strong>Internal Native Scraper</strong> langsung di dalam server. Anda dapat langsung mengimpor postingan &amp; carousel Instagram <strong>tanpa memerlukan RapidAPI</strong> dan tanpa batasan kuota.
+          CMS dilengkapi <strong>Scraper 5-Tier</strong> (Native SSR, Embed Captioned, Web API/GraphQL, RapidAPI opsional, dan oEmbed) untuk mengimpor postingan, carousel, reels, dan tautan share Instagram.
         </p>
         <div className="space-y-4">
-          <Field
-            fieldKey="instagram_session_cookie"
-            value={form.instagram_session_cookie || ''}
-            onChange={(v) => setForm({ ...form, instagram_session_cookie: v })}
-          />
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field
+              fieldKey="instagram_session_cookie"
+              value={form.instagram_session_cookie || ''}
+              onChange={(v) => setForm({ ...form, instagram_session_cookie: v })}
+            />
+            <Field
+              fieldKey="instagram_proxy_url"
+              value={form.instagram_proxy_url || ''}
+              onChange={(v) => setForm({ ...form, instagram_proxy_url: v })}
+            />
+          </div>
           <div className="pt-3 border-t border-line/60">
             <p className="text-[11px] font-semibold text-subtle mb-2">Cadangan Tambahan (RapidAPI - Opsional):</p>
             <div className="grid gap-4 sm:grid-cols-2">
