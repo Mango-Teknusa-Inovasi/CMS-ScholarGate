@@ -136,11 +136,13 @@ Every HTML text editor across the CMS (Articles, Speeches, Profiles, Achievement
 School activities are frequently posted first on Instagram. ScholarGate bridges social media and the official school portal seamlessly via an **autonomous, zero-key native Instagram scraper** integrated directly within Laravel:
 
 - **Zero-Key & Unlimited Freedom**: Unlike standard solutions reliant on expensive third-party APIs with restrictive monthly quotas, ScholarGate's native scraper runs directly on your server without requiring RapidAPI keys or subscriptions.
-- **4-Tier Intelligent Scraping Architecture**:
-  1. **Tier 1 (Native Bot Emulation & SSR JSON)**: Emulates verified OpenGraph crawler user-agents (Meta External Hit, Twitterbot, TelegramBot, WhatsApp) to extract server-side rendered JSON payloads specifically matching the post's shortcode.
-  2. **Tier 2 (Native Web API with Session Cookie)**: Emulates the Instagram Web API with customizable App IDs and optional session cookies to easily bypass rate limits and scrape institutional private feeds.
-  3. **Tier 3 (RapidAPI Fallback)**: Automatically falls back to RapidAPI if configured in admin settings.
-  4. **Tier 4 (Meta oEmbed Fallback)**: Public metadata fallback ensuring resilience.
+- **5-Tier Intelligent Scraping Architecture**:
+  1. **Tier 1 (Native Bot Emulation & SSR JSON)**: Emulates verified OpenGraph crawler user-agents (Meta External Hit, Twitterbot, TelegramBot, WhatsApp) to extract server-side rendered JSON payloads (`xdt_shortcode_media`, `carousel_media`, `edge_sidecar_to_children`) matching the post's shortcode.
+  2. **Tier 2 (Public Embed Captioned)**: Parses `/p/{shortcode}/embed/captioned/` HTML and embedded JSON for resilient public post and carousel extraction without login.
+  3. **Tier 3 (Native Web API & GraphQL)**: Emulates the Instagram Web API and GraphQL endpoints with customizable App IDs, optional session cookies, and SSRF-validated proxy URLs.
+  4. **Tier 4 (RapidAPI Fallback)**: Automatically falls back to RapidAPI if configured in admin settings.
+  5. **Tier 5 (Meta oEmbed Fallback)**: Public metadata fallback ensuring resilience.
+- **Short/Share URLs, Rich Metadata & Pre-Import Preview**: Supports `instagr.am`, `/share/p/...`, and `/share/reel/...` with SSRF-safe redirect resolution; extracts hashtags, mentions, location, engagement counts, and media types; and includes an interactive **Pratinjau Postingan** step in the import modal.
 - **Targeted Media Extraction**: Intelligently isolates media assets belonging strictly to the targeted post. Profil avatars, collaborator badges, and recommendation sidebars are strictly filtered out, capturing only single photos, multi-slide carousels, or Reels video thumbnails.
 - **Automated WebP Conversion & Cloud Sync**: Downloaded Instagram media is automatically converted to modern WebP format, resized, and registered directly into the **Media Library** (or Cloudflare R2 object storage).
 - **One-Click Journalistic Article Generation**:

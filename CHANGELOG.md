@@ -5,6 +5,31 @@ All notable changes to **ScholarGate** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.1] - 2026-12-12
+
+### Added
+- **5-Tier Comprehensive Instagram Scraper**:
+  - Added **Public Embed Captioned** fallback tier (`/p/{shortcode}/embed/captioned/`) and **GraphQL** fallback inside `InstagramFetcher` for higher reliability on public posts and carousels.
+  - Added support for short and share URLs (`instagr.am`, `www.instagr.am`, `/share/p/...`, `/share/reel/...`, `/reels/...`) with SSRF-safe manual redirect resolution (`resolveShareUrl`).
+  - Added rich metadata extraction (`media_type`, `author_full_name`, `location`, `hashtags`, `mentions`, `likes_count`, `comments_count`, `video_poster_url`) and `tier_diagnostics` tracking.
+  - Added `POST /api/v1/admin/articles/preview-instagram` endpoint and **Pratinjau Postingan** workflow in `InstagramImportModal.tsx` showing author, media type, active scraper tier, location, hashtags, and carousel thumbnails before AI generation.
+  - Added optional `instagram_proxy_url` admin setting in `AiSettingsTab.tsx` (restricted to `PublicSettings::ADMIN_KEYS`).
+- **Expanded Automated Tests**:
+  - Added unit and feature tests in `InstagramScraperServiceTest.php` and `ArticleInstagramAiTest.php` covering share/short URLs, embed HTML parsing, rich metadata extraction, SSRF proxy validation, preview endpoint, and secret non-exposure in `/api/v1/settings/public`.
+
+### Changed
+- **Admin UI Craft (Anti-Slop)**:
+  - Refined `InstagramImportModal.tsx` with accessible `aria-label`s, `min-h-[44px]` mobile tap targets, clear preview/loading/error states, and purposeful editorial iconography.
+
+### Security
+- **Backend & Frontend Dependency Upgrades**:
+  - Upgraded 42 Composer packages across lockfile (resolving 56 security advisories in 11 packages including `laravel/framework` `v13.46.0`, `guzzlehttp/guzzle` `8.7.0`, `league/commonmark` `2.10.12`, `nesbot/carbon` `3.15.2`, `phpseclib/phpseclib` `4.0.4`, and `symfony/*` `v7.4.26`).
+  - Resolved high-severity NPM vulnerabilities (`dompurify`, `follow-redirects`) via `npm audit fix` (`composer audit` and `npm audit` both report 0 vulnerabilities).
+- **Scraper SSRF, Secret & Rate-Limit Hardening**:
+  - Enforced strict proxy URL validation (`http`, `https`, `socks5` only; blocks loopback, private, and link-local IPs) and strict Instagram host allowlisting on share URL redirects.
+  - Redacted `sessionid`, RapidAPI keys, and proxy credentials from scraper error logs.
+  - Added rate limiting (`throttle:20,1` on `/admin/articles/preview-instagram` and `throttle:15,1` on `/admin/articles/generate-from-instagram`).
+
 ## [2.5.0] - 2026-10-26
 
 ### Added
