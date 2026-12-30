@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main, master]
 
+permissions:
+  contents: read
+
 jobs:
   security-audit:
     name: Dependency & Code Security Audit
@@ -38,7 +41,7 @@ jobs:
           coverage: none
 
       - name: Composer Security Audit
-        run: composer audit --locked || echo "Composer audit advisory server check encountered an issue."
+        run: composer audit --locked
 
   app:
     name: Laravel + Inertia Build & Test
