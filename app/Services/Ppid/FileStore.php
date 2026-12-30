@@ -65,7 +65,12 @@ class FileStore
         }
         $disk = MediaStorage::diskName();
         $location = $this->location($disk, false);
-        $key = MediaStorage::prefixPath('ppid/published/'.Str::uuid().'.'.pathinfo($file->name, PATHINFO_EXTENSION), $disk);
+        $ext = strtolower(pathinfo((string) $file->object_key, PATHINFO_EXTENSION));
+        $allowedExt = ['pdf', 'jpg', 'jpeg', 'png', 'webp', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'csv'];
+        if (! in_array($ext, $allowedExt, true)) {
+            $ext = 'bin';
+        }
+        $key = MediaStorage::prefixPath('ppid/published/'.Str::uuid().'.'.$ext, $disk);
         $stream = $this->filesystem($file->disk, $file->storage_location)->readStream($file->object_key);
         try {
             $this->filesystem($disk, $location)->writeStream($key, $stream, ['CacheControl' => 'public, max-age=0, must-revalidate', 'ContentType' => $file->mime]);

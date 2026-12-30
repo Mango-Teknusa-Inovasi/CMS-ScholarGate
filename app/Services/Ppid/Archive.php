@@ -156,7 +156,10 @@ class Archive
                     }
                 }
                 Configuration::updateOrCreate(['id' => 1], ['data' => array_replace(Settings::get(), ['enabled' => false, 'accepting' => false])]);
-                foreach (Document::whereNotNull('published_snapshot')->get() as $d) {
+                foreach (Document::whereNotNull('published_snapshot')->where('classification', '!=', 'terbatas')->get() as $d) {
+                    if (($d->published_snapshot['classification'] ?? null) === 'terbatas') {
+                        continue;
+                    }
                     foreach (Attachment::where('document_id', $d->id)->whereIn('id', $d->published_snapshot['file_ids'] ?? [])->get() as $f) {
                         app(FileStore::class)->publish($f);
                         $stored[] = [$f->public_disk, $f->public_location, $f->public_key];

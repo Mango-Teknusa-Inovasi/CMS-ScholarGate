@@ -34,11 +34,18 @@ class HandleInertiaRequests extends Middleware
         $user = $request->user();
         $token = null;
         if ($user && $user->isAdmin()) {
-            $token = $request->session()->get('admin_spa_token');
-            if (! $token) {
+            $cachedToken = $request->session()->get('admin_spa_token');
+            $cachedOwner = $request->session()->get('admin_spa_token_user_id');
+            if (is_string($cachedToken) && $cachedToken !== '' && $cachedOwner === $user->id) {
+                $token = $cachedToken;
+            } else {
+                $user->tokens()->where('name', 'admin-spa')->delete();
                 $token = $user->createToken('admin-spa')->plainTextToken;
                 $request->session()->put('admin_spa_token', $token);
+                $request->session()->put('admin_spa_token_user_id', $user->id);
             }
+        } elseif ($request->hasSession() && $request->session()->has('admin_spa_token')) {
+            $request->session()->forget(['admin_spa_token', 'admin_spa_token_user_id']);
         }
 
         return [

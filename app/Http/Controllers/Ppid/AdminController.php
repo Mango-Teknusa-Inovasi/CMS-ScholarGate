@@ -18,6 +18,8 @@ use App\Services\Ppid\Settings;
 use App\Support\MediaStorage;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 
 class AdminController extends Controller
@@ -68,8 +70,22 @@ class AdminController extends Controller
     {
         abort_unless($r->user()->isSuperAdmin(), 403);
         $v = $r->validate(['ppid_roles' => 'present|array', 'ppid_roles.*' => [Rule::in(Access::ROLES)]]);
-        $user->update(['ppid_roles' => $v['ppid_roles'] ?: null]);
-        Event::create(['actor_id' => $r->user()->id, 'action' => 'staff_assignment', 'message' => json_encode(['user' => $user->id, 'roles' => $v['ppid_roles']])]);
+        $oldRoles = $user->ppid_roles ?? [];
+        $newRoles = $v['ppid_roles'] ?: [];
+        $revoked = array_diff($oldRoles, $newRoles);
+        DB::transaction(function () use ($user, $newRoles, $revoked, $r) {
+            $user->forceFill([
+                'ppid_roles' => $newRoles ?: null,
+                ...($revoked !== [] ? ['remember_token' => Str::random(60)] : []),
+            ])->save();
+            if ($revoked !== []) {
+                $user->tokens()->delete();
+                if (Schema::hasTable('sessions')) {
+                    DB::table('sessions')->where('user_id', $user->id)->delete();
+                }
+            }
+            Event::create(['actor_id' => $r->user()->id, 'action' => 'staff_assignment', 'message' => json_encode(['user' => $user->id, 'roles' => $newRoles])]);
+        });
 
         return $this->staff($r);
     }
@@ -100,7 +116,18 @@ class AdminController extends Controller
         $this->allow($r, 'information', 'publisher');
         $v = $r->validate(['title' => 'required|string|max:255', 'summary' => 'nullable|string|max:20000', 'classification' => ['required', Rule::in(['berkala', 'serta_merta', 'setiap_saat', 'laporan', 'terbatas'])], 'category' => 'nullable|string|max:150', 'year' => 'nullable|integer|min:1900|max:2200', 'owner' => 'nullable|string|max:255', 'retention' => 'nullable|string|max:255', 'format' => 'nullable|string|max:100', 'source' => 'required|in:upload,link,physical', 'source_url' => 'nullable|required_if:source,link|url:http,https|max:2000', 'physical_location' => 'nullable|required_if:source,physical|string|max:2000', 'status' => 'required|in:draft,review']);
         $document ??= new Document;
-        $document->fill($v)->save();
+        $reclassifyingPublished = $document->exists && $document->published_snapshot && $v['classification'] === 'terbatas';
+        if ($reclassifyingPublished) {
+            $this->allow($r, 'publisher');
+        }
+        $document->fill($v);
+        if ($reclassifyingPublished) {
+            foreach (Attachment::where('document_id', $document->id)->whereNotNull('public_key')->get() as $f) {
+                app(FileStore::class)->withdraw($f);
+            }
+            $document->published_snapshot = null;
+        }
+        $document->save();
 
         return $this->document($r, $document);
     }
@@ -116,47 +143,54 @@ class AdminController extends Controller
     public function publish(Request $r, Document $document)
     {
         $this->allow($r, 'publisher');
-        abort_if($document->classification === 'terbatas', 422, 'Dokumen terbatas tidak dapat diterbitkan.');
         $v = $r->validate(['file_ids' => 'present|array|max:50', 'file_ids.*' => 'uuid']);
-        $files = Attachment::where('document_id', $document->id)->whereIn('id', $v['file_ids'])->get();
-        abort_unless($files->count() === count(array_unique($v['file_ids'])), 422, 'Lampiran tidak sesuai dokumen.');
-        abort_if($document->source === 'upload' && $files->isEmpty(), 422, 'Unggah dan pilih setidaknya satu lampiran.');
         $store = app(FileStore::class);
         $newCopies = [];
         try {
-            foreach ($files as $f) {
-                $alreadyPublic = filled($f->public_key);
-                $store->publish($f);
-                if (! $alreadyPublic) {
-                    $newCopies[] = $f;
+            DB::transaction(function () use ($r, $document, $v, $store, &$newCopies) {
+                $locked = Document::whereKey($document->id)->lockForUpdate()->firstOrFail();
+                abort_if($locked->classification === 'terbatas', 422, 'Dokumen terbatas tidak dapat diterbitkan.');
+                $files = Attachment::where('document_id', $locked->id)->whereIn('id', $v['file_ids'])->get();
+                abort_unless($files->count() === count(array_unique($v['file_ids'])), 422, 'Lampiran tidak sesuai dokumen.');
+                abort_if($locked->source === 'upload' && $files->isEmpty(), 422, 'Unggah dan pilih setidaknya satu lampiran.');
+                foreach ($files as $f) {
+                    $alreadyPublic = filled($f->public_key);
+                    $store->publish($f);
+                    if (! $alreadyPublic) {
+                        $newCopies[] = $f;
+                    }
                 }
-            }
-            $snapshot = $document->only(['title', 'summary', 'classification', 'category', 'year', 'owner', 'retention', 'format', 'source', 'source_url', 'physical_location']);
-            $document->update(['version' => $document->version + 1, 'published_snapshot' => $snapshot + ['file_ids' => $files->modelKeys(), 'published_at' => now()->toIso8601String(), 'version' => $document->version + 1], 'status' => 'published']);
+                $snapshot = $locked->only(['title', 'summary', 'classification', 'category', 'year', 'owner', 'retention', 'format', 'source', 'source_url', 'physical_location']);
+                $nextVersion = $locked->version + 1;
+                $locked->update(['version' => $nextVersion, 'published_snapshot' => $snapshot + ['file_ids' => $files->modelKeys(), 'published_at' => now()->toIso8601String(), 'version' => $nextVersion], 'status' => 'published']);
+                foreach (Attachment::where('document_id', $locked->id)->whereNotIn('id', $files->modelKeys())->whereNotNull('public_key')->get() as $f) {
+                    $store->withdraw($f);
+                }
+                Event::create(['document_id' => $locked->id, 'actor_id' => $r->user()->id, 'action' => 'publish']);
+            });
         } catch (\Throwable $e) {
             foreach ($newCopies as $copy) {
                 $store->withdraw($copy);
             }
             throw $e;
         }
-        foreach (Attachment::where('document_id', $document->id)->whereNotIn('id', $files->modelKeys())->whereNotNull('public_key')->get() as $f) {
-            $store->withdraw($f);
-        }
-        Event::create(['document_id' => $document->id, 'actor_id' => $r->user()->id, 'action' => 'publish']);
 
-        return $this->document($r, $document);
+        return $this->document($r, $document->fresh());
     }
 
     public function withdraw(Request $r, Document $document)
     {
         $this->allow($r, 'publisher');
-        foreach (Attachment::where('document_id', $document->id)->whereNotNull('public_key')->get() as $f) {
-            app(FileStore::class)->withdraw($f);
-        }
-        $document->update(['published_snapshot' => null, 'status' => 'archived']);
-        Event::create(['document_id' => $document->id, 'actor_id' => $r->user()->id, 'action' => 'withdraw']);
+        DB::transaction(function () use ($r, $document) {
+            $locked = Document::whereKey($document->id)->lockForUpdate()->firstOrFail();
+            foreach (Attachment::where('document_id', $locked->id)->whereNotNull('public_key')->get() as $f) {
+                app(FileStore::class)->withdraw($f);
+            }
+            $locked->update(['published_snapshot' => null, 'status' => 'archived']);
+            Event::create(['document_id' => $locked->id, 'actor_id' => $r->user()->id, 'action' => 'withdraw']);
+        });
 
-        return $this->document($r, $document);
+        return $this->document($r, $document->fresh());
     }
 
     public function submissions(Request $r)
@@ -252,7 +286,8 @@ class AdminController extends Controller
             }
             Event::create(['submission_id' => $s->id, 'actor_id' => $r->user()->id, 'action' => $v['action'], 'message' => $v['message'], 'public' => $public]);
             if ($public && ! empty($s->answers['email'])) {
-                Notice::create(['submission_id' => $s->id, 'recipient' => $s->answers['email'], 'message' => 'Ada pembaruan layanan '.$s->register.'. Buka '.url('/ppid/lacak').' dengan kode akses Anda.']);
+                $trackUrl = rtrim((string) config('app.url'), '/').'/ppid/lacak';
+                Notice::create(['submission_id' => $s->id, 'recipient' => $s->answers['email'], 'message' => 'Ada pembaruan layanan '.$s->register.'. Buka '.$trackUrl.' dengan kode akses Anda.']);
             }
         });
 

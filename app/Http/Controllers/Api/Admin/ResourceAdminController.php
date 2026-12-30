@@ -161,20 +161,40 @@ class ResourceAdminController extends Controller
 
     public function settings(): JsonResponse
     {
-        return response()->json(PublicSettings::filterAdmin(Setting::allAsArray()));
+        $filtered = PublicSettings::filterAdmin(Setting::allAsArray());
+        foreach (PublicSettings::SUPER_ADMIN_ONLY_KEYS as $secretKey) {
+            if (array_key_exists($secretKey, $filtered) && is_string($filtered[$secretKey]) && $filtered[$secretKey] !== '') {
+                $filtered[$secretKey] = '••••••••';
+            }
+        }
+
+        return response()->json($filtered);
     }
 
     public function updateSettings(Request $request): JsonResponse
     {
+        $isSuperAdmin = $request->user()?->isSuperAdmin() ?? false;
+
         foreach ($request->all() as $key => $value) {
             if (! is_string($key) || ! PublicSettings::isAllowed($key)) {
                 continue;
+            }
+            if (in_array($key, PublicSettings::SUPER_ADMIN_ONLY_KEYS, true)) {
+                if (! $isSuperAdmin) {
+                    continue;
+                }
+                if (is_string($value) && $value === '••••••••') {
+                    continue;
+                }
+                if (is_string($value) && $value !== '') {
+                    $value = \Illuminate\Support\Facades\Crypt::encryptString(trim($value));
+                }
             }
             if (is_array($value)) {
                 $value = json_encode($value);
             }
             // URL-like settings
-            if (in_array($key, ['report_url'], true) && is_string($value) && $value !== '') {
+            if (in_array($key, ['report_url', 'social_instagram', 'social_facebook', 'social_tiktok', 'social_youtube', 'widget_announcement_url'], true) && is_string($value) && $value !== '') {
                 $value = SafeUrl::normalize($value) ?? '';
             }
             // GSC / Bing: izinkan tempel full <meta ... content="...">
@@ -184,7 +204,7 @@ class ResourceAdminController extends Controller
             Setting::setValue($key, is_bool($value) ? ($value ? '1' : '0') : (string) $value);
         }
 
-        return response()->json(PublicSettings::filterAdmin(Setting::allAsArray()));
+        return $this->settings();
     }
 
     /**

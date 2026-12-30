@@ -73,6 +73,11 @@ class InstagramArticleImportService
         $proxyUrl = null;
         $rawProxy = trim((string) Setting::getValue('instagram_proxy_url', ''));
         if ($rawProxy !== '') {
+            try {
+                $rawProxy = trim(\Illuminate\Support\Facades\Crypt::decryptString($rawProxy));
+            } catch (\Throwable) {
+                // fallback nilai legacy plaintext
+            }
             $proxyUrl = InstagramFetcher::validateProxyUrl($rawProxy);
         }
 
@@ -100,10 +105,21 @@ class InstagramArticleImportService
                     continue;
                 }
 
+                $contentLength = (int) $response->header('Content-Length', 0);
+                if ($contentLength > 12 * 1024 * 1024) {
+                    continue;
+                }
+
                 $binary = $response->body();
                 $mime = strtolower(trim(explode(';', (string) $response->header('Content-Type'))[0]));
+                $allowedMimes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
                 if (strlen($binary) < 20 || strlen($binary) > 12 * 1024 * 1024
-                    || ! in_array($mime, ['image/jpeg', 'image/png', 'image/webp', 'image/gif'], true)) {
+                    || ! in_array($mime, $allowedMimes, true)) {
+                    continue;
+                }
+
+                $imgInfo = @getimagesizefromstring($binary);
+                if ($imgInfo === false || ! in_array($imgInfo['mime'] ?? '', $allowedMimes, true)) {
                     continue;
                 }
 

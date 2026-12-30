@@ -21,27 +21,30 @@ Migrations use the **Laravel Schema builder** only:
 
 ## Portable JSON backup (cross-database)
 
-Format **portable v2** (`BackupService::FORMAT_VERSION = 2`):
+Format **portable v3** (`BackupService::FORMAT_VERSION = 3`):
 
 | Concern | Behavior |
 |---------|----------|
+| Coverage | **All 27 app tables**: CMS content, system settings/plugins, and all 7 PPID tables (`ppid_settings`, `ppid_forms`, `ppid_documents`, `ppid_submissions`, `ppid_files`, `ppid_events`, `ppid_notifications`). Ephemeral Laravel tables (`cache`, `jobs`, `sessions`, `personal_access_tokens`) are intentionally excluded. |
 | Booleans | Stored as true/false; normalized to 0/1 on MySQL/MariaDB and boolean on PostgreSQL |
-| JSON columns | Decoded as nested structures in JSON export; re-encoded to driver format on insert (`faq_items`, `tabs`, `manifest`, `settings`) |
+| JSON columns | Decoded as nested structures in JSON export; re-encoded to driver format on insert (`faq_items`, `tabs`, `manifest`, `settings`, `media.variants`, `users.ppid_roles`, `ppid_settings.data`, `ppid_forms.fields`, `ppid_documents.published_snapshot`, `ppid_submissions.form_snapshot`) |
 | Dates | ISO-8601 in backup archive → converted to universal `Y-m-d H:i:s` on restore |
-| User passwords | **Excluded from exports** for zero credential leakage |
+| User passwords | **Excluded from exports** for zero credential leakage; non-hashed passwords supplied on import are hashed safely |
+| Settings safety | `storage.configuration` is skipped on restore to avoid cross-environment `APP_KEY` decryption errors; ordinary keys are filtered via `PublicSettings::isAllowed()`; `settings.all` cache is cleared after commit |
+| Session revocation | When `include_users=true`, active `personal_access_tokens` and `sessions` rows are cleared after restore |
 | Foreign keys | Temporarily disabled during restore; re-enabled safely in `finally` block |
 | Transactions | Handled via nested database transactions / savepoints |
-| PostgreSQL | Auto-increment sequences reset after restore |
+| PostgreSQL | Auto-increment sequences reset after restore (including `ppid_*` integer ID tables) |
 | Cloud Sync | Automatically synced to Cloudflare R2 (`scholargate/backups/`) with local failover |
 
 ### Restore Modes
 
 1. **Merge Mode**:
    Restores CMS content tables only (`articles`, `tags`, `categories`, `article_tag`, `banners`, `welcome_blocks`, `service_items`, `achievements`, `gallery_items`, `partners`, `quick_services`, `downloads`, `profile_pages`, `extracurriculars`, `media`).
-   Preserves existing site settings, menu structures, and contact information.
+   Preserves existing site settings, menu structures, contact information, and PPID tables.
 
 2. **Replace Mode**:
-   Performs a complete environment restoration including CMS content and system configurations (`settings`, `contact_infos`, `menu_items`, `legal_pages`, `plugins`).
+   Performs a complete environment restoration including CMS content, system configurations (`settings`, `contact_infos`, `menu_items`, `legal_pages`, `plugins`), and all 7 PPID tables (`ppid_settings`, `ppid_forms`, `ppid_documents`, `ppid_submissions`, `ppid_files`, `ppid_events`, `ppid_notifications`).
 
 ### Native SQL Backup & Restore CLI Scripts
 

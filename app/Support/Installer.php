@@ -90,7 +90,8 @@ class Installer
                 return true;
             }
         } catch (Throwable) {
-            // DB belum dikonfigurasi / tidak connect → anggap belum installed
+            // Jika .env sudah ada dan error terjadi saat cek DB, fail-closed agar /install tidak terbuka saat outage
+            return File::exists(base_path('.env')) && (bool) env('APP_KEY');
         }
 
         return false;

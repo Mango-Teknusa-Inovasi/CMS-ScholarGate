@@ -3,9 +3,14 @@
 namespace App\Services\Backup;
 
 use App\Services\HtmlSanitizer;
+use App\Services\Ppid\Access;
+use App\Support\PublicSettings;
+use App\Support\StorageConfiguration;
 use Carbon\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Schema;
 use ZipArchive;
 
@@ -36,7 +41,11 @@ class BackupImporter
         if ($mode === 'merge') {
             $restoreList = BackupConfig::$cmsContentTables;
         } else {
-            $restoreList = array_merge(BackupConfig::$cmsContentTables, BackupConfig::$systemSettingTables);
+            $restoreList = array_merge(
+                BackupConfig::$cmsContentTables,
+                BackupConfig::$systemSettingTables,
+                BackupConfig::$ppidTables
+            );
         }
 
         if ($includeUsers) {
@@ -73,15 +82,37 @@ class BackupImporter
                                 continue;
                             }
 
+                            if ($table === 'settings') {
+                                $settingKey = $row['key'] ?? null;
+                                if (! is_string($settingKey) || $settingKey === 'storage.configuration' || ! PublicSettings::isAllowed($settingKey)) {
+                                    if ($settingKey === 'storage.configuration' && ! in_array('settings.storage.configuration (dilewati — konfigurasi ulang per lingkungan)', $skipped, true)) {
+                                        $skipped[] = 'settings.storage.configuration (dilewati — konfigurasi ulang per lingkungan)';
+                                    }
+
+                                    continue;
+                                }
+                            }
+
                             if ($table === 'users') {
                                 if (empty($row['password'])) {
                                     unset($row['password']);
                                     if (! isset($row['id']) || ! DB::table('users')->where('id', $row['id'])->exists()) {
                                         continue;
                                     }
+                                } elseif (is_string($row['password']) && ! preg_match('/^\$(2[ayb]|argon2i|argon2id)\$/', $row['password'])) {
+                                    $row['password'] = Hash::make($row['password']);
                                 }
-                                if (isset($row['role']) && ! in_array($row['role'], ['admin', 'editor', 'member'], true)) {
+                                if (isset($row['role']) && ! in_array($row['role'], ['admin', 'super_admin', 'editor', 'member'], true)) {
                                     $row['role'] = 'member';
+                                }
+                                if (array_key_exists('ppid_roles', $row)) {
+                                    $roles = is_string($row['ppid_roles']) ? json_decode($row['ppid_roles'], true) : $row['ppid_roles'];
+                                    if (is_array($roles)) {
+                                        $filtered = array_values(array_intersect($roles, Access::ROLES));
+                                        $row['ppid_roles'] = $filtered !== [] ? $filtered : null;
+                                    } else {
+                                        $row['ppid_roles'] = null;
+                                    }
                                 }
                             }
 
@@ -104,6 +135,15 @@ class BackupImporter
                     $tablesRestored++;
                 }
 
+                if ($includeUsers) {
+                    if (Schema::hasTable('personal_access_tokens')) {
+                        DB::table('personal_access_tokens')->delete();
+                    }
+                    if (Schema::hasTable('sessions')) {
+                        DB::table('sessions')->delete();
+                    }
+                }
+
                 $this->resetPostgresSequences();
                 DB::commit();
             } catch (\Throwable $e) {
@@ -112,6 +152,11 @@ class BackupImporter
             }
         } finally {
             $this->enableForeignKeys();
+        }
+
+        if (in_array('settings', $restoreList, true)) {
+            Cache::forget('settings.all');
+            StorageConfiguration::apply();
         }
 
         return [

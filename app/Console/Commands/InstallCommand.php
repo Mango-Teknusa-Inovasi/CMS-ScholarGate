@@ -34,7 +34,8 @@ class InstallCommand extends Command
             return self::FAILURE;
         }
 
-        if ($this->option('force')) {
+        $forceReinstall = (bool) $this->option('force');
+        if ($forceReinstall) {
             if (Installer::looksInstalled() || Installer::isInstalled()) {
                 if (! $this->confirm('PERINGATAN: re-install akan migrate:fresh (hapus semua tabel). Lanjutkan?', false)) {
                     $this->components->warn('Dibatalkan.');
@@ -42,7 +43,6 @@ class InstallCommand extends Command
                     return self::FAILURE;
                 }
             }
-            Installer::removeLockFile();
         }
 
         $req = Installer::checkRequirements();
@@ -110,9 +110,12 @@ class InstallCommand extends Command
         }
 
         $this->components->task('Menulis konfigurasi & menjalankan migrasi', function () use (
-            $driver, $host, $port, $database, $username, $password, $url,
+            $forceReinstall, $driver, $host, $port, $database, $username, $password, $url,
             $adminEmail, $adminPassword, $adminName, $seed
         ) {
+            if ($forceReinstall) {
+                Installer::removeLockFile();
+            }
             $result = Installer::run([
                 'db_connection' => $driver,
                 'db_host' => $host,

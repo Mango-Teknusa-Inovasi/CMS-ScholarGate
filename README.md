@@ -310,24 +310,43 @@ Access the portal at `http://127.0.0.1:8000`.
 
 ## ☁️ Cloud Storage & Dual Backups
 
-ScholarGate features a resilient **Dual Backup Engine**:
+ScholarGate features a resilient **Dual Backup Engine (Portable Format v3)**:
 
-1. **Automatic Cloud Sync**: Every database backup created via `/admin/backups` produces a portable JSON snapshot and immediately uploads a replica to **Cloudflare R2 Object Storage** (`static-cdn-r2`).
-2. **Redundancy & Failover**: Backups display status indicators (`☁️ Cloud + Server`, `☁️ Cloud R2`, `🖥️ Server Lokal`). In case of local disk loss, backups are seamlessly retrieved from Cloudflare R2.
-3. **Flexible Restore Modes**:
-   - **Merge (Content Only)**: Updates articles, achievements, downloads, and galleries without overwriting site contact settings or administrator accounts.
-   - **Replace (Full Restore)**: Completely resets the database to the snapshot state.
+1. **Full Migration Coverage (27 Tables)**: Exports all CMS content tables, system settings/plugins, and all **7 PPID module tables** (`ppid_settings`, `ppid_forms`, `ppid_documents`, `ppid_submissions`, `ppid_files`, `ppid_events`, `ppid_notifications`), including `media.variants` and `users.ppid_roles`. Ephemeral Laravel tables (`cache`, `jobs`, `sessions`, `personal_access_tokens`) are intentionally excluded.
+2. **Automatic Cloud Sync**: Every database backup created via `/admin/backups` produces a portable JSON/ZIP snapshot and uploads a replica to **Cloudflare R2 Object Storage** (`static-cdn-r2`) with local failover.
+3. **Flexible & Safe Restore Modes**:
+   - **Merge (Content Only)**: Updates articles, achievements, downloads, galleries, and media without overwriting site settings, PPID records, or user accounts.
+   - **Replace (Full Restore)**: Restores CMS content, system settings (skipping environment-bound `storage.configuration`), and PPID tables. Invalidates `settings.all` cache and revokes active tokens/sessions when `include_users=true`.
+
+> [!NOTE]
+> Raw binary uploads (local disk or R2) are not embedded in CMS JSON backups. Use encrypted PPID archive export (`/admin/ppid`) for PPID attachment blobs and R2 sync/rsync for general media files.
+
+---
+
+## 🔒 Security, Instagram API & CI/CD Policy
+
+- **Role & Session Hardening**: `super_admin` and `admin` privileges are strictly enforced; Sanctum tokens, DB sessions, and `remember_token` are revoked on password reset, email/role change, user deletion, and PPID role revocation.
+- **OAuth / OIDC Hardening**: PKCE (`S256`), single-use `hash_equals()` state validation, empty `sub` rejection, provider re-validation on callback, and automatic-linking block for admin & PPID staff accounts.
+- **File Upload & Nginx Hardening**: PPID published attachments use MIME-validated extensions only; `docker/nginx.conf` explicitly blocks PHP execution under `/storage/`.
+- **Instagram API Recommendations & Hardening**:
+  - For **official school/institutional accounts**, migrate to the **Meta Instagram Graph API** (plus tokenized `graph.facebook.com/.../instagram_oembed`) rather than relying on `instagram_session_cookie`.
+  - Secrets (`instagram_scraper_api_key`, `instagram_session_cookie`, `instagram_proxy_url`) are restricted to `super_admin`, encrypted at rest (`Crypt::encryptString()`), and masked in admin responses.
+  - RapidAPI hosts are restricted to `*.p.rapidapi.com`, proxy URLs are checked against private/reserved IPs **and** DNS resolution (DNS rebinding protection), and downloaded images undergo `Content-Length` and magic-byte validation.
+- **GitHub-Only CI/CD (No DockerHub)**:
+  - All automated checks (TypeScript, `npm audit`, `composer audit`, PHP lint, Vite build, and PHPUnit) run exclusively inside **GitHub Actions** ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml)).
+  - **DockerHub is not used**; do not add `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` secrets to repository settings. If you publish container images in the future, use GitHub Container Registry (`ghcr.io`) with the built-in `GITHUB_TOKEN`.
 
 ---
 
 ## 🔐 Authentication, Socialite OIDC & RBAC
 
-- **Multi-Provider Social Login**: Native support for **Google**, **GitHub**, **Authentik**, **Keycloak**, and custom OpenID Connect (OIDC) endpoints.
+- **Multi-Provider Social Login**: Native support for **Google**, **GitHub**, **Authentik**, **Keycloak**, and custom OpenID Connect (OIDC) endpoints with **PKCE (S256)**.
 - **Granular Roles**:
-  - `admin`: Full system access, settings, backups, user management, and AI configuration.
+  - `admin` / `super_admin`: Full system access, settings, encrypted secrets, backups, user management, and AI configuration.
   - `editor`: Content publishing (Articles, Prestasi, Gallery, Downloads, Ekstrakurikuler).
   - `member`: Registered students, alumni, and parents accessing portal features.
-- **Automatic Token Synchronization**: Unified token management bridging session-based Inertia navigation and API Sanctum tokens.
+  - Dedicated **PPID staff roles** (`manager`, `information`, `publisher`, `service`, `supervisor`, `frontdesk`) usable independently of CMS admin roles.
+- **Automatic Token Synchronization**: User-bound `admin_spa_token` session synchronization prevents token leakage across account switches and revokes cached bearer tokens on logout.
 
 ---
 

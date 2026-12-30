@@ -65,6 +65,13 @@ class PublicSettings
         'openai_display_model_name',
     ];
 
+    /** @var list<string> Secret keys khusus super_admin (disimpan terenkripsi & di-mask saat dibaca). */
+    public const SUPER_ADMIN_ONLY_KEYS = [
+        'instagram_scraper_api_key',
+        'instagram_session_cookie',
+        'instagram_proxy_url',
+    ];
+
     /** @var list<string> */
     public const ADMIN_KEYS = [
         ...self::KEYS,

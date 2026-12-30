@@ -6,6 +6,9 @@ use App\Http\Controllers\Controller;
 use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 
 class UserAdminController extends Controller
@@ -40,11 +43,32 @@ class UserAdminController extends Controller
             'role' => ['nullable', Rule::in(['admin', 'editor', 'member'])],
         ]);
 
-        if (empty($data['password'])) {
+        $passwordChanged = ! empty($data['password']);
+        if (! $passwordChanged) {
             unset($data['password']);
         }
+        $emailChanged = isset($data['email']) && strtolower($data['email']) !== strtolower($user->email);
+        $roleChanged = isset($data['role']) && $data['role'] !== $user->role;
 
-        $user->update($data);
+        DB::transaction(function () use ($user, $data, $passwordChanged, $emailChanged, $roleChanged) {
+            $user->fill($data);
+            if ($emailChanged) {
+                $user->email_verified_at = null;
+                $user->provider = null;
+                $user->provider_id = null;
+            }
+            if ($passwordChanged || $emailChanged || $roleChanged) {
+                $user->remember_token = Str::random(60);
+            }
+            $user->save();
+
+            if ($passwordChanged || $emailChanged || $roleChanged) {
+                $user->tokens()->delete();
+                if (Schema::hasTable('sessions')) {
+                    DB::table('sessions')->where('user_id', $user->id)->delete();
+                }
+            }
+        });
 
         return response()->json($user->fresh()->only(['id', 'name', 'email', 'role', 'created_at']));
     }
@@ -55,7 +79,13 @@ class UserAdminController extends Controller
             return response()->json(['message' => 'Tidak bisa menghapus akun sendiri.'], 422);
         }
 
-        $user->delete();
+        DB::transaction(function () use ($user) {
+            $user->tokens()->delete();
+            if (Schema::hasTable('sessions')) {
+                DB::table('sessions')->where('user_id', $user->id)->delete();
+            }
+            $user->delete();
+        });
 
         return response()->json(['message' => 'Pengguna dihapus']);
     }

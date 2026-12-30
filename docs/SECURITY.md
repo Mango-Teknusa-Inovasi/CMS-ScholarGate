@@ -5,8 +5,8 @@
 | **Document** | Security Policy & Technical Controls |
 | **Product** | CMS Scholargate |
 | **Language** | English |
-| **Version** | 2.3 |
-| **Last updated** | 2026-09-23 |
+| **Version** | 2.5.2 |
+| **Last updated** | 2026-12-30 |
 | **Classification** | Public (implementation inventory; no secrets) |
 | **Standards alignment** | OWASP Top 10 (2021), OWASP ASVS L1/L2 themes, OWASP Secure Headers, NIST SSDF practices (selected) |
 
@@ -398,4 +398,18 @@ If you discover a security issue:
 
 ## PPID access and documents
 
-PPID identity documents are private, permission-checked, and audited. Published DIP copies alone use CDN URLs. Private data is excluded from public media/RAG. The optional shared storage override is encrypted, editable only by administrators, and never returns access/secret keys. Tracking uses a hashed access code and a bounded session; recovery links expire and are single-use. See PPID.md.
+PPID identity documents are private, permission-checked, and audited. Published DIP copies alone use CDN URLs. Private data is excluded from public media/RAG. The optional shared storage override is encrypted, editable only by administrators, and never returns access/secret keys. Tracking uses a hashed access code and a bounded session bound to an HMAC of `access_hash`; recovery links expire, use canonical `APP_URL`, and are single-use under `Cache::lock()`. See PPID.md.
+
+## v2.5.2 Security Hardening & CI/CD Policy
+
+- **PPID Upload/Publish & Nginx**: `FileStore::publish()` derives extensions solely from the validated `object_key` (allowlist + `.bin` fallback). `docker/nginx.conf` denies PHP execution under `/storage/` (`403`) and sets `try_files $uri =404;` for PHP-FPM.
+- **OAuth / OIDC**: `User::isAdmin()` includes `super_admin`. `SocialAuthController` blocks automatic linking for PPID staff, re-checks enabled flags in callbacks, rejects empty `sub`/`provider_id`, compares `state` via `hash_equals()` with single-use `session()->pull()`, and enforces **PKCE (S256)**.
+- **XSS & Token Lifecycle**: Footer social URLs use `safeHref()` and backend `SafeUrl::normalize()`. AI Assist output is sanitized on both backend (`HtmlSanitizer::clean()`) and frontend (`sanitizeHtml()`). `admin_spa_token` is bound to `admin_spa_token_user_id`; logout, password change, email/role change, user deletion, and PPID role revocation invalidate tokens and DB sessions.
+- **Instagram API Hardening**:
+  - `instagram_scraper_api_key`, `instagram_session_cookie`, and `instagram_proxy_url` are restricted to `super_admin` (`PublicSettings::SUPER_ADMIN_ONLY_KEYS`), encrypted at rest (`Crypt::encryptString()`), and masked in admin API responses.
+  - RapidAPI hosts are restricted to `*.p.rapidapi.com`.
+  - `InstagramFetcher::validateProxyUrl()` resolves hostnames and rejects private/reserved IPs to mitigate DNS rebinding.
+  - `InstagramArticleImportService` enforces `Content-Length` bounds and image magic-byte checks (`getimagesizefromstring()`).
+  - For official institutional accounts, prefer **Meta Instagram Graph API** (and tokenized `graph.facebook.com/.../instagram_oembed`) instead of storing session cookies.
+- **Backup & Restore v3**: Includes all 7 PPID tables and `media.variants` / `users.ppid_roles`, skips `storage.configuration` safely on restore, validates `ppid_roles`, clears `settings.all` cache after commit, and catches boot-time decryption/JSON errors in `StorageConfiguration::saved()`.
+- **CI/CD (GitHub-Only, No DockerHub)**: All CI/CD runs exclusively in GitHub Actions (`.github/workflows/ci.yml`). DockerHub is unused and external `DOCKERHUB_*` secrets must not be configured. If container publishing is needed later, use GitHub Container Registry (`ghcr.io`) with `GITHUB_TOKEN`.

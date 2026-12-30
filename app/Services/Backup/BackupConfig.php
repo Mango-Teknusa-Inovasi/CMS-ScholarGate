@@ -5,7 +5,7 @@ namespace App\Services\Backup;
 class BackupConfig
 {
     /** Format backup portable (naik versi jika skema berubah). */
-    public const FORMAT_VERSION = 2;
+    public const FORMAT_VERSION = 3;
 
     public const MAX_JSON_BYTES = 40 * 1024 * 1024; // 40MB
 
@@ -37,6 +37,17 @@ class BackupConfig
         'plugins',
     ];
 
+    /** @var list<string> Tabel modul PPID (restore pada mode Replace agar migrasi DB lengkap). */
+    public static array $ppidTables = [
+        'ppid_settings',
+        'ppid_forms',
+        'ppid_documents',
+        'ppid_submissions',
+        'ppid_files',
+        'ppid_events',
+        'ppid_notifications',
+    ];
+
     /** @var list<string> Semua tabel untuk export backup. */
     public static array $tables = [
         'settings',
@@ -59,6 +70,13 @@ class BackupConfig
         'extracurriculars',
         'media',
         'plugins',
+        'ppid_settings',
+        'ppid_forms',
+        'ppid_documents',
+        'ppid_submissions',
+        'ppid_files',
+        'ppid_events',
+        'ppid_notifications',
     ];
 
     /** Tabel sensitif — export tanpa password; restore butuh flag + super admin. */
@@ -71,6 +89,12 @@ class BackupConfig
         'articles' => ['faq_items'],
         'profile_pages' => ['tabs'],
         'plugins' => ['manifest', 'settings'],
+        'media' => ['variants'],
+        'users' => ['ppid_roles'],
+        'ppid_settings' => ['data'],
+        'ppid_forms' => ['fields'],
+        'ppid_documents' => ['published_snapshot'],
+        'ppid_submissions' => ['form_snapshot'],
     ];
 
     /** Kolom boolean (normalisasi 0/1 ↔ true/false). */
@@ -91,6 +115,10 @@ class BackupConfig
         'legal_pages' => ['is_published'],
         'plugins' => ['is_active'],
         'users' => ['is_admin'],
+        'ppid_forms' => ['active'],
+        'ppid_submissions' => ['extended'],
+        'ppid_files' => ['recipient_visible'],
+        'ppid_events' => ['public'],
     ];
 
     /** Kolom tanggal/waktu. */
@@ -115,5 +143,12 @@ class BackupConfig
         'extracurriculars' => ['created_at', 'updated_at'],
         'legal_pages' => ['created_at', 'updated_at'],
         'plugins' => ['created_at', 'updated_at'],
+        'ppid_settings' => ['created_at', 'updated_at'],
+        'ppid_forms' => ['created_at', 'updated_at'],
+        'ppid_documents' => ['created_at', 'updated_at'],
+        'ppid_submissions' => ['received_at', 'due_at', 'created_at', 'updated_at'],
+        'ppid_files' => ['created_at', 'updated_at'],
+        'ppid_events' => ['created_at', 'updated_at'],
+        'ppid_notifications' => ['sent_at', 'created_at', 'updated_at'],
     ];
 }

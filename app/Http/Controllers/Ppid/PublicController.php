@@ -66,7 +66,7 @@ class PublicController extends Controller
     public function documents(Request $request)
     {
         Settings::enabled();
-        $q = Document::whereNotNull('published_snapshot')->orderByDesc('updated_at');
+        $q = Document::whereNotNull('published_snapshot')->where('classification', '!=', 'terbatas')->orderByDesc('updated_at');
         // Search the published snapshot, so unpublished edits never affect public search results.
         $items = $q->get()->map(fn ($d) => $this->documentData($d))->filter(function ($d) use ($request) {
             return (! $request->filled('q') || mb_stripos($d['title'].' '.$d['summary'], mb_substr($request->string('q'), 0, 200)) !== false)
@@ -89,7 +89,7 @@ class PublicController extends Controller
     public function showDocument(Document $document)
     {
         Settings::enabled();
-        abort_unless($document->published_snapshot, 404);
+        abort_unless($document->published_snapshot && $document->classification !== 'terbatas', 404);
 
         return response()->json($this->documentData($document));
     }
@@ -98,7 +98,7 @@ class PublicController extends Controller
     {
         Settings::enabled();
         $d = Document::find($file->document_id);
-        abort_unless($file->public_key && $d && in_array($file->id, $d->published_snapshot['file_ids'] ?? []), 404);
+        abort_unless($file->public_key && $d && $d->classification !== 'terbatas' && in_array($file->id, $d->published_snapshot['file_ids'] ?? []), 404);
 
         return app(FileStore::class)->response($file, true);
     }
@@ -139,7 +139,8 @@ class PublicController extends Controller
                 }
                 Event::create(['submission_id' => $s->id, 'actor_id' => $offline ? $request->user()->id : null, 'action' => 'received', 'message' => 'Pengajuan diterima.', 'public' => true]);
                 if (! empty($answers['email'])) {
-                    Notice::create(['submission_id' => $s->id, 'recipient' => $answers['email'], 'message' => "Pengajuan Anda diterima. Nomor: {$s->register}. Kode akses: {$secret}. Simpan kode ini secara pribadi. Lacak: ".url('/ppid/lacak')]);
+                    $trackUrl = rtrim((string) config('app.url'), '/').'/ppid/lacak';
+                    Notice::create(['submission_id' => $s->id, 'recipient' => $answers['email'], 'message' => "Pengajuan Anda diterima. Nomor: {$s->register}. Kode akses: {$secret}. Simpan kode ini secara pribadi. Lacak: ".$trackUrl]);
                 }
 
                 return $s;
@@ -165,7 +166,12 @@ class PublicController extends Controller
         $v = $request->validate(['register' => 'required|string|max:80', 'access_code' => 'required|string|max:100']);
         $s = Submission::where('register', $v['register'])->first();
         abort_unless($s && Hash::check($v['access_code'], $s->access_hash), 422, 'Nomor atau kode akses tidak sesuai.');
-        $request->session()->put('ppid.tracking', ['id' => $s->id, 'expires' => now()->addMinutes(30)->timestamp]);
+        $request->session()->regenerate();
+        $request->session()->put('ppid.tracking', [
+            'id' => $s->id,
+            'expires' => now()->addMinutes(30)->timestamp,
+            'auth' => hash_hmac('sha256', (string) $s->access_hash, (string) config('app.key')),
+        ]);
 
         return $this->tracking($request);
     }
@@ -175,9 +181,15 @@ class PublicController extends Controller
         Settings::enabled();
         abort_unless($request->hasSession(), 403, 'Buka pelacakan melalui situs PPID.');
         $session = $request->session()->get('ppid.tracking', []);
-        abort_unless(($session['expires'] ?? 0) > time(), 403, 'Masukkan nomor register dan kode akses kembali.');
+        abort_unless(($session['expires'] ?? 0) > time() && ! empty($session['id']), 403, 'Masukkan nomor register dan kode akses kembali.');
+        $s = Submission::findOrFail($session['id']);
+        $expected = hash_hmac('sha256', (string) $s->access_hash, (string) config('app.key'));
+        if (! is_string($session['auth'] ?? null) || ! hash_equals($expected, $session['auth'])) {
+            $request->session()->forget('ppid.tracking');
+            abort(403, 'Kode akses telah berubah. Masukkan nomor register dan kode akses terbaru.');
+        }
 
-        return Submission::findOrFail($session['id']);
+        return $s;
     }
 
     public function tracking(Request $request)
@@ -212,10 +224,12 @@ class PublicController extends Controller
         Settings::enabled();
         $v = $request->validate(['register' => 'required|string|max:80', 'email' => 'required|email|max:254']);
         $s = Submission::where('register', $v['register'])->first();
-        if ($s && strtolower($s->answers['email'] ?? '') === strtolower($v['email'])) {
+        if ($s && hash_equals(strtolower((string) ($s->answers['email'] ?? '')), strtolower($v['email']))) {
             $token = Str::random(48);
-            Cache::put('ppid.recovery.'.hash('sha256', $token), $s->id, now()->addMinutes(30));
-            Notice::create(['submission_id' => $s->id, 'recipient' => $v['email'], 'message' => 'Buka tautan ini dalam 30 menit untuk mengganti kode akses: '.url('/ppid/lacak?recovery='.$token)]);
+            $auth = hash_hmac('sha256', (string) $s->access_hash, (string) config('app.key'));
+            Cache::put('ppid.recovery.'.hash('sha256', $token), ['id' => $s->id, 'auth' => $auth], now()->addMinutes(30));
+            $recoveryUrl = rtrim((string) config('app.url'), '/').'/ppid/lacak?recovery='.$token;
+            Notice::create(['submission_id' => $s->id, 'recipient' => $v['email'], 'message' => 'Buka tautan ini dalam 30 menit untuk mengganti kode akses: '.$recoveryUrl]);
         }
 
         return response()->json(['message' => 'Jika data sesuai, tautan pemulihan akan dikirim ke email terdaftar.']);
@@ -225,12 +239,27 @@ class PublicController extends Controller
     {
         Settings::enabled();
         $v = $request->validate(['token' => 'required|string|size:48']);
-        $id = Cache::pull('ppid.recovery.'.hash('sha256', $v['token']));
-        abort_unless($id, 422, 'Tautan sudah digunakan atau kedaluwarsa.');
-        $s = Submission::findOrFail($id);
-        $code = Str::random(24);
-        $s->update(['access_hash' => Hash::make($code)]);
+        $hash = hash('sha256', $v['token']);
+        $cacheKey = 'ppid.recovery.'.$hash;
 
-        return response()->json(['register' => $s->register, 'access_code' => $code]);
+        return Cache::lock('ppid-reset:'.$hash, 10)->block(5, function () use ($cacheKey) {
+            $entry = Cache::pull($cacheKey);
+            abort_unless($entry, 422, 'Tautan sudah digunakan atau kedaluwarsa.');
+            $id = is_array($entry) ? ($entry['id'] ?? null) : $entry;
+            $auth = is_array($entry) ? ($entry['auth'] ?? null) : null;
+            abort_unless($id, 422, 'Tautan sudah digunakan atau kedaluwarsa.');
+
+            return DB::transaction(function () use ($id, $auth) {
+                $s = Submission::whereKey($id)->lockForUpdate()->firstOrFail();
+                if ($auth !== null) {
+                    $expected = hash_hmac('sha256', (string) $s->access_hash, (string) config('app.key'));
+                    abort_unless(hash_equals($expected, $auth), 422, 'Tautan sudah tidak berlaku.');
+                }
+                $code = Str::random(24);
+                $s->update(['access_hash' => Hash::make($code)]);
+
+                return response()->json(['register' => $s->register, 'access_code' => $code]);
+            });
+        });
     }
 }

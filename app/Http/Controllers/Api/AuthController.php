@@ -8,7 +8,9 @@ use App\Services\Ppid\Access;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
@@ -31,6 +33,9 @@ class AuthController extends Controller
             ]);
         }
 
+        if ($request->hasSession()) {
+            $request->session()->forget(['admin_spa_token', 'admin_spa_token_user_id']);
+        }
         Auth::login($user, true);
         if ($request->hasSession()) {
             $request->session()->regenerate();
@@ -70,14 +75,21 @@ class AuthController extends Controller
             ]);
         }
 
+        $user->tokens()->where('name', 'admin-spa')->delete();
+        $token = $user->createToken('admin-spa')->plainTextToken;
+
+        if ($request->hasSession()) {
+            $request->session()->forget(['admin_spa_token', 'admin_spa_token_user_id']);
+        }
         Auth::login($user, true);
         if ($request->hasSession()) {
+            if ($user->isAdmin()) {
+                $request->session()->put('admin_spa_token', $token);
+                $request->session()->put('admin_spa_token_user_id', $user->id);
+            }
             $request->session()->regenerate();
             $request->session()->save();
         }
-
-        $user->tokens()->where('name', 'admin-spa')->delete();
-        $token = $user->createToken('admin-spa')->plainTextToken;
 
         return response()->json([
             'user' => $this->userPayload($user),
@@ -98,6 +110,17 @@ class AuthController extends Controller
         $token = $request->user()?->currentAccessToken();
         if ($token && method_exists($token, 'delete')) {
             $token->delete();
+        }
+
+        // Also revoke session-cached admin-spa bearer token on cookie logout
+        if ($request->hasSession()) {
+            $cached = $request->session()->get('admin_spa_token');
+            if (is_string($cached) && str_contains($cached, '|')) {
+                [$tokenId] = explode('|', $cached, 2);
+                if (ctype_digit($tokenId)) {
+                    DB::table('personal_access_tokens')->where('id', (int) $tokenId)->delete();
+                }
+            }
         }
 
         // Session logout for Inertia monolith (when session middleware is present)
@@ -136,6 +159,9 @@ class AuthController extends Controller
             'role' => 'member',
         ]);
 
+        if ($request->hasSession()) {
+            $request->session()->forget(['admin_spa_token', 'admin_spa_token_user_id']);
+        }
         Auth::login($user, true);
         if ($request->hasSession()) {
             $request->session()->regenerate();
@@ -163,10 +189,17 @@ class AuthController extends Controller
             'email' => ['required', 'email', 'max:255', Rule::unique('users', 'email')->ignore($user->id)],
         ]);
 
-        $user->update([
+        $emailChanged = strtolower($user->email) !== strtolower($data['email']);
+        $updates = [
             'name' => $data['name'],
             'email' => $data['email'],
-        ]);
+        ];
+        if ($emailChanged) {
+            $updates['email_verified_at'] = null;
+            $updates['provider'] = null;
+            $updates['provider_id'] = null;
+        }
+        $user->forceFill($updates)->save();
 
         return response()->json([
             'user' => $this->userPayload($user->fresh()),
@@ -193,9 +226,17 @@ class AuthController extends Controller
             ]);
         }
 
-        $user->update([
+        $user->forceFill([
             'password' => $data['password'],
-        ]);
+            'remember_token' => Str::random(60),
+        ])->save();
+
+        // Revoke all Sanctum tokens except the current token (if authenticated via token)
+        $currentId = $request->user()?->currentAccessToken()?->id ?? null;
+        $user->tokens()->when($currentId, fn ($q) => $q->where('id', '!=', $currentId))->delete();
+        if ($request->hasSession()) {
+            $request->session()->regenerate();
+        }
 
         return response()->json([
             'message' => 'Password berhasil diperbarui.',

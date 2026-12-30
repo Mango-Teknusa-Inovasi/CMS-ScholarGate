@@ -5,6 +5,45 @@ All notable changes to **ScholarGate** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.2] - 2026-12-30
+
+### Security
+- **Critical RCE & Nginx Hardening**:
+  - `FileStore::publish()` now derives published attachment extensions strictly from the MIME-validated `object_key` (with explicit allowlist and `.bin` fallback) instead of raw client filenames.
+  - Hardened `docker/nginx.conf` to deny PHP execution under `/storage/` (`403`) and added `try_files $uri =404;` to the PHP-FPM location block.
+- **OAuth / OIDC & RBAC Hardening**:
+  - Fixed `User::isAdmin()` to include `super_admin`.
+  - Hardened `SocialAuthController`: blocked automatic OAuth linking for PPID staff (`Access::staff()`), re-checked provider `enabled` flags during callbacks, rejected empty `sub`/`provider_id` claims, switched OIDC `state` comparison to `hash_equals()` with single-use `session()->pull()`, and added **PKCE (S256)**.
+- **XSS & Editor-to-SuperAdmin Escalation Mitigation**:
+  - Sanitized footer social URLs via `safeHref()` in `Footer.tsx` (`rel="noopener noreferrer"`), and normalized social/widget URLs via `SafeUrl::normalize()` in `ResourceAdminController::updateSettings()`.
+  - Sanitized AI Assist output via `HtmlSanitizer::clean()` (backend `OpenAiArticleService::assistText()`) and `sanitizeHtml()` (frontend `AiAssistModal.tsx`).
+- **Session & Sanctum Token Lifecycle Hardening**:
+  - Bound `session('admin_spa_token')` to `admin_spa_token_user_id` in `HandleInertiaRequests` to prevent token leakage on account switch, and cleared stale cached tokens across login/register/OAuth handlers.
+  - `AuthController::logout()` now revokes session-cached `admin-spa` bearer tokens; `updatePassword()` revokes other tokens and rotates `remember_token`; `updateProfile()` clears `email_verified_at` and OAuth bindings on email change.
+  - `UserAdminController::update()` / `destroy()` and PPID role revocation (`Ppid\AdminController::assign()`) now transactionally revoke Sanctum tokens, purge DB sessions, and rotate `remember_token`.
+- **PPID Access & Recovery Hardening**:
+  - Regenerated session ID on `PublicController::unlock()` and bound `ppid.tracking` and recovery cache tokens to an HMAC of `access_hash` verified with `hash_equals()` and `Cache::lock()` (invalidating old sessions and sibling tokens after reset).
+  - Replaced request-derived `url()` with canonical `config('app.url')` in PPID email notices to prevent Host/X-Forwarded-Host poisoning.
+  - Excluded `terbatas` documents from public read/file endpoints, auto-withdrew public copies on reclassification to `terbatas`, wrapped `publish()`/`withdraw()` in `DB::transaction()` + `lockForUpdate()`, and prevented `Archive::restore()` from republishing `terbatas` documents.
+- **Installer & Deploy Hardening**:
+  - `Installer::looksInstalled()` now fails closed on DB errors when `.env` and `APP_KEY` exist.
+  - Delayed `Installer::removeLockFile()` in `InstallCommand --force` until validation and final confirmation complete.
+  - Removed `|| true` from `touch storage/app/installed` and enforced `ALLOW_INSTALL=false` in `deploy.sh`.
+- **Instagram API Hardening**:
+  - Restricted `instagram_scraper_api_key`, `instagram_session_cookie`, and `instagram_proxy_url` to `super_admin` (`PublicSettings::SUPER_ADMIN_ONLY_KEYS`), encrypted at rest with `Crypt::encryptString()`, and masked (`••••••••`) in admin API responses.
+  - Restricted RapidAPI host in `InstagramFetcher::fetchFromRapidApi()` strictly to `*.p.rapidapi.com`.
+  - Added DNS resolution check in `InstagramFetcher::validateProxyUrl()` to defend against DNS rebinding to private/reserved IPs.
+  - Added `Content-Length` pre-check and image magic-byte validation (`getimagesizefromstring()`) in `InstagramArticleImportService`.
+
+### Changed
+- **Portable Backup & Restore v3 (Full Migration Coverage)**:
+  - Bumped `BackupConfig::FORMAT_VERSION` to `3` and added all 7 PPID tables (`ppid_settings`, `ppid_forms`, `ppid_documents`, `ppid_submissions`, `ppid_files`, `ppid_events`, `ppid_notifications`) to export and `replace` restore.
+  - Added missing JSON columns `media.variants` and `users.ppid_roles` plus all PPID JSON/bool/date column mappings.
+  - `BackupImporter` now skips `storage.configuration` (preventing cross-environment `APP_KEY` decryption failures), filters `settings` via `PublicSettings::isAllowed()`, validates `users.ppid_roles` against `Access::ROLES`, revokes sessions/tokens when `include_users=true`, and invalidates `settings.all` cache after commit.
+  - `StorageConfiguration::saved()` now catches decryption/JSON errors gracefully instead of failing application boot.
+- **CI/CD Security Policy**:
+  - All CI/CD workflows stay strictly within **GitHub Actions** (DockerHub is unused and not required; external DockerHub secrets should not be configured).
+
 ## [2.5.1] - 2026-12-12
 
 ### Added

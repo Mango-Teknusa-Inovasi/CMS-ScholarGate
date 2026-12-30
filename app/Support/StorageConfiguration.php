@@ -4,6 +4,7 @@ namespace App\Support;
 
 use App\Models\Setting;
 use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 
@@ -15,8 +16,21 @@ class StorageConfiguration
             return [];
         }
         $raw = Setting::getValue('storage.configuration');
+        if (! $raw) {
+            return [];
+        }
 
-        return $raw ? json_decode(Crypt::decryptString($raw), true, 512, JSON_THROW_ON_ERROR) : [];
+        try {
+            $decoded = json_decode(Crypt::decryptString($raw), true, 512, JSON_THROW_ON_ERROR);
+
+            return is_array($decoded) ? $decoded : [];
+        } catch (\Throwable $e) {
+            Log::warning('Gagal membaca storage.configuration dari settings; menggunakan konfigurasi default.', [
+                'error' => $e->getMessage(),
+            ]);
+
+            return [];
+        }
     }
 
     public static function apply(): void

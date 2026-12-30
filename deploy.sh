@@ -77,7 +77,11 @@ cmd_install() {
   run_artisan db:seed --force || true
 
   run_artisan storage:link || true
-  $COMPOSE_CMD exec -T app touch storage/app/installed || true
+  $COMPOSE_CMD exec -T app touch storage/app/installed
+
+  if [ -f .env ] && grep -q '^ALLOW_INSTALL=' .env; then
+    sed -i.bak 's/^ALLOW_INSTALL=.*/ALLOW_INSTALL=false/' .env && rm -f .env.bak
+  fi
 
   run_artisan config:cache
   run_artisan route:cache

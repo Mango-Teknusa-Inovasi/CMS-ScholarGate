@@ -7,6 +7,7 @@ use App\Services\Ai\AiClient;
 use App\Services\Ai\ArticleGenerator;
 use App\Services\Ai\RagChatbot;
 use App\Services\Ai\SpeechGenerator;
+use App\Services\HtmlSanitizer;
 
 /**
  * Service Facade untuk seluruh fungsionalitas Kecerdasan Buatan (AI) ScholarGate.
@@ -133,7 +134,7 @@ class OpenAiArticleService
         );
 
         return [
-            'result_html' => $result,
+            'result_html' => app(HtmlSanitizer::class)->clean($result),
             'action' => $params['action'] ?? 'polish',
         ];
     }

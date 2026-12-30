@@ -35,10 +35,10 @@ class User extends Authenticatable
         return $this->hasMany(Article::class);
     }
 
-    /** CMS staff (admin atau editor) */
+    /** CMS staff (admin, super_admin, atau editor) */
     public function isAdmin(): bool
     {
-        return in_array($this->role, ['admin', 'editor'], true);
+        return in_array($this->role, ['admin', 'super_admin', 'editor'], true);
     }
 
     /** Super admin — users, backup/restore, ops sensitif */

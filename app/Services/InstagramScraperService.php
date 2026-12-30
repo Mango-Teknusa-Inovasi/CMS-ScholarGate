@@ -60,8 +60,8 @@ class InstagramScraperService
         }
 
         $diagnostics = [];
-        $sessionCookie = trim((string) Setting::getValue('instagram_session_cookie', ''));
-        $apiKey = trim((string) Setting::getValue('instagram_scraper_api_key', env('RAPIDAPI_KEY', '')));
+        $sessionCookie = $this->readSecretSetting('instagram_session_cookie');
+        $apiKey = $this->readSecretSetting('instagram_scraper_api_key') ?: trim((string) env('RAPIDAPI_KEY', ''));
         $host = trim((string) Setting::getValue('instagram_scraper_api_host', 'instagram-scraper-stable-api.p.rapidapi.com'));
 
         $tiers = [
@@ -101,12 +101,26 @@ class InstagramScraperService
 
     private function resolveConfiguredProxy(): ?string
     {
-        $rawProxy = trim((string) Setting::getValue('instagram_proxy_url', ''));
+        $rawProxy = $this->readSecretSetting('instagram_proxy_url');
         if ($rawProxy === '') {
             return null;
         }
 
         return InstagramFetcher::validateProxyUrl($rawProxy);
+    }
+
+    private function readSecretSetting(string $key): string
+    {
+        $raw = trim((string) Setting::getValue($key, ''));
+        if ($raw === '') {
+            return '';
+        }
+
+        try {
+            return trim(\Illuminate\Support\Facades\Crypt::decryptString($raw));
+        } catch (\Throwable) {
+            return $raw;
+        }
     }
 
     private function redactSecrets(string $message, string $sessionCookie, string $apiKey, ?string $proxyUrl): string

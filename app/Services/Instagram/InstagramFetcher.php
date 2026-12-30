@@ -41,6 +41,16 @@ class InstagramFetcher
             if (! $isPublic) {
                 throw new \InvalidArgumentException('IP proxy Instagram harus berupa alamat publik.');
             }
+        } else {
+            // Cek hasil resolusi DNS untuk mencegah DNS rebinding ke IP privat/reserved
+            $ips = @gethostbynamel($host);
+            if (is_array($ips)) {
+                foreach ($ips as $ip) {
+                    if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+                        throw new \InvalidArgumentException('Hostname proxy Instagram mengarah ke IP lokal atau internal.');
+                    }
+                }
+            }
         }
 
         return $trimmed;
@@ -311,17 +321,20 @@ class InstagramFetcher
             "/media_info?shortcode={$shortcode}",
         ];
 
-        if (! filter_var($host, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME) || str_contains($host, '/')) {
-            throw new \InvalidArgumentException('Host RapidAPI tidak valid.');
+        $normalizedHost = strtolower(trim($host));
+        if (! filter_var($normalizedHost, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME)
+            || str_contains($normalizedHost, '/')
+            || ! str_ends_with($normalizedHost, '.p.rapidapi.com')) {
+            throw new \InvalidArgumentException('Host RapidAPI tidak valid. Hanya subdomain *.p.rapidapi.com yang diizinkan.');
         }
 
         $client = $this->buildHttpClient([
-            'x-rapidapi-host' => $host,
+            'x-rapidapi-host' => $normalizedHost,
             'x-rapidapi-key' => $apiKey,
         ], 20, $proxyUrl);
 
         $response = null;
-        $baseUrl = 'https://'.rtrim($host, '/');
+        $baseUrl = 'https://'.rtrim($normalizedHost, '/');
 
         foreach ($endpoints as $ep) {
             try {

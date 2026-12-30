@@ -15,6 +15,7 @@ import {
   Code,
 } from 'lucide-react'
 import { api } from '../../lib/api'
+import { sanitizeHtml } from '../../lib/sanitize'
 import { useToast } from '../ui/Toast'
 
 type ActionType = 'draft' | 'polish' | 'expand' | 'summarize' | 'change_tone'
@@ -337,7 +338,7 @@ export function AiAssistModal({ isOpen, onClose, initialText = '', onApply }: Pr
               {viewMode === 'preview' ? (
                 <div
                   className="prose-article max-h-60 overflow-y-auto rounded-xl border border-line bg-white p-4 text-sm"
-                  dangerouslySetInnerHTML={{ __html: resultHtml }}
+                  dangerouslySetInnerHTML={{ __html: sanitizeHtml(resultHtml) }}
                 />
               ) : (
                 <textarea

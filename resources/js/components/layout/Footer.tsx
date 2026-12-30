@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { api, type Settings } from '../../lib/api'
+import { safeHref } from '../../lib/sanitize'
 import { Logo } from '../ui/Logo'
 
 export function Footer() {
@@ -86,12 +87,12 @@ export function Footer() {
                   </svg>
                 ),
               },
-            ].filter((s) => s.href && s.href !== '#').map((s) => (
+            ].map((s) => ({ ...s, safeUrl: safeHref(s.href) })).filter((s): s is typeof s & { safeUrl: string } => Boolean(s.safeUrl)).map((s) => (
               <a
                 key={s.label}
-                href={s.href && s.href !== '#' ? s.href : '#'}
-                target={s.href && s.href !== '#' ? '_blank' : '_self'}
-                rel="noreferrer"
+                href={s.safeUrl}
+                target="_blank"
+                rel="noopener noreferrer"
                 className={`flex h-9 w-9 items-center justify-center rounded-full ring-1 ring-inset transition ${s.cls}`}
                 aria-label={s.label}
                 title={s.label}

@@ -91,4 +91,68 @@ class BackupServiceTest extends TestCase
         $this->assertDatabaseHas('articles', ['title' => 'Artikel Restore']);
         $this->assertDatabaseHas('plugins', ['slug' => 'portal-addon', 'version' => '1.2.0']);
     }
+
+    public function test_backup_export_and_restore_include_all_ppid_tables_and_skip_storage_configuration(): void
+    {
+        $service = app(BackupService::class);
+
+        \Illuminate\Support\Facades\DB::table('ppid_settings')->insert([
+            'id' => 1,
+            'data' => json_encode(['enabled' => true, 'accepting' => false, 'name' => 'PPID Uji']),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        \Illuminate\Support\Facades\DB::table('ppid_forms')->insert([
+            'kind' => 'request',
+            'version' => 1,
+            'fields' => json_encode([['key' => 'name', 'type' => 'text', 'label' => 'Nama']]),
+            'active' => true,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        \Illuminate\Support\Facades\DB::table('ppid_documents')->insert([
+            'id' => '01a07503-bb64-70d3-a9ac-7c5f79369591',
+            'title' => 'Dokumen PPID Backup',
+            'classification' => 'berkala',
+            'source' => 'link',
+            'source_url' => 'https://example.com/dokumen.pdf',
+            'status' => 'draft',
+            'version' => 0,
+            'origin' => 'manual',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $result = $service->create();
+        $json = $service->extractJsonFromUpload($result['path'], $result['filename']);
+        $payload = json_decode($json, true);
+
+        foreach (\App\Services\Backup\BackupConfig::$ppidTables as $table) {
+            $this->assertArrayHasKey($table, $payload['tables'], "Tabel {$table} harus ada di export backup");
+        }
+
+        // Inject storage.configuration and ensure restore skips it safely
+        $payload['tables']['settings'][] = [
+            'id' => '01a07503-bb64-70d3-a9ac-7c5f79369592',
+            'key' => 'storage.configuration',
+            'value' => 'corrupted-ciphertext',
+        ];
+        $payload['tables']['settings'][] = [
+            'id' => '01a07503-bb64-70d3-a9ac-7c5f79369593',
+            'key' => 'site_name',
+            'value' => 'Portal Setelah Restore',
+        ];
+
+        $res = $service->restoreFromJson(json_encode($payload), 'replace');
+
+        $this->assertDatabaseHas('ppid_documents', ['title' => 'Dokumen PPID Backup']);
+        $this->assertDatabaseHas('ppid_settings', ['id' => 1]);
+        $this->assertDatabaseHas('settings', ['key' => 'site_name', 'value' => 'Portal Setelah Restore']);
+        $this->assertDatabaseMissing('settings', ['key' => 'storage.configuration']);
+        $this->assertContains('settings.storage.configuration (dilewati — konfigurasi ulang per lingkungan)', $res['skipped']);
+
+        if (File::exists($result['path'])) {
+            File::delete($result['path']);
+        }
+    }
 }

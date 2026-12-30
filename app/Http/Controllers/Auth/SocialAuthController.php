@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Auth;
 use App\Http\Controllers\Controller;
 use App\Models\Setting;
 use App\Models\User;
+use App\Services\Ppid\Access;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -60,7 +61,7 @@ class SocialAuthController extends Controller
     public function callback(Request $request, string $provider): RedirectResponse
     {
         $provider = strtolower(trim($provider));
-        $intent = session('social_auth_intent', 'member');
+        $intent = (string) session()->pull('social_auth_intent', 'member');
 
         if ($request->has('error')) {
             $errorDesc = $request->get('error_description', $request->get('error'));
@@ -76,6 +77,11 @@ class SocialAuthController extends Controller
         // 2. Handle Standard Socialite Callback
         if (! in_array($provider, self::SUPPORTED_DRIVERS, true)) {
             return $this->redirectWithError($intent, "Penyedia login {$provider} tidak didukung.");
+        }
+
+        $enabled = Setting::getValue("auth_social_{$provider}_enabled") ?? config("services.{$provider}.enabled", false);
+        if (! $enabled && $enabled !== '1' && $enabled !== true) {
+            return $this->redirectWithError($intent, "Login dengan {$provider} sedang tidak aktif.");
         }
 
         $this->configureSocialiteDriver($provider);
@@ -120,7 +126,12 @@ class SocialAuthController extends Controller
         }
 
         $state = Str::random(40);
-        session(['oidc_auth_state' => $state]);
+        $codeVerifier = Str::random(64);
+        $codeChallenge = rtrim(strtr(base64_encode(hash('sha256', $codeVerifier, true)), '+/', '-_'), '=');
+        session([
+            'oidc_auth_state' => $state,
+            'oidc_code_verifier' => $codeVerifier,
+        ]);
 
         $redirectUri = route('social.callback', ['provider' => 'oidc']);
 
@@ -130,6 +141,8 @@ class SocialAuthController extends Controller
             'response_type' => 'code',
             'scope' => 'openid profile email',
             'state' => $state,
+            'code_challenge' => $codeChallenge,
+            'code_challenge_method' => 'S256',
         ]);
 
         $fullUrl = $authUrl.(str_contains($authUrl, '?') ? '&' : '?').$params;
@@ -142,11 +155,19 @@ class SocialAuthController extends Controller
      */
     private function handleOidcCallback(Request $request, string $intent): RedirectResponse
     {
-        $code = $request->query('code');
-        $state = $request->query('state');
-        $savedState = session('oidc_auth_state');
+        $enabled = Setting::getValue('auth_social_oidc_enabled');
+        if (! $enabled || $enabled === '0') {
+            session()->forget(['oidc_auth_state', 'oidc_code_verifier']);
 
-        if (! $code || ! $state || $state !== $savedState) {
+            return $this->redirectWithError($intent, 'Login SSO OIDC sedang tidak aktif.');
+        }
+
+        $code = (string) $request->query('code', '');
+        $state = (string) $request->query('state', '');
+        $savedState = (string) session()->pull('oidc_auth_state', '');
+        $codeVerifier = (string) session()->pull('oidc_code_verifier', '');
+
+        if ($code === '' || $state === '' || $savedState === '' || ! hash_equals($savedState, $state)) {
             return $this->redirectWithError($intent, 'Sesi autentikasi OIDC tidak valid atau kedaluwarsa.');
         }
 
@@ -171,13 +192,17 @@ class SocialAuthController extends Controller
 
         // Exchange code for token
         try {
-            $tokenRes = Http::asForm()->timeout(15)->post($tokenUrl, [
+            $tokenPayload = [
                 'grant_type' => 'authorization_code',
                 'client_id' => $clientId,
                 'client_secret' => $clientSecret,
                 'code' => $code,
                 'redirect_uri' => $redirectUri,
-            ]);
+            ];
+            if ($codeVerifier !== '') {
+                $tokenPayload['code_verifier'] = $codeVerifier;
+            }
+            $tokenRes = Http::asForm()->timeout(15)->post($tokenUrl, $tokenPayload);
 
             if (! $tokenRes->successful()) {
                 Log::error('OIDC token exchange failed', ['status' => $tokenRes->status(), 'body' => $tokenRes->body()]);
@@ -200,14 +225,17 @@ class SocialAuthController extends Controller
             }
 
             $userData = $userinfoRes->json();
-            $sub = $userData['sub'] ?? $userData['id'] ?? null;
+            $sub = trim((string) ($userData['sub'] ?? $userData['id'] ?? ''));
+            if ($sub === '') {
+                return $this->redirectWithError($intent, 'Respon SSO OIDC tidak menyertakan identitas pengguna (sub) yang valid.');
+            }
             $email = $userData['email'] ?? null;
             $name = $userData['name'] ?? $userData['preferred_username'] ?? 'SSO User';
             $avatar = $userData['picture'] ?? null;
 
             return $this->loginOrCreateUser([
                 'provider' => 'oidc',
-                'provider_id' => (string) $sub,
+                'provider_id' => $sub,
                 'name' => (string) $name,
                 'email' => (string) $email,
                 'avatar' => $avatar ? (string) $avatar : null,
@@ -226,8 +254,8 @@ class SocialAuthController extends Controller
      */
     private function loginOrCreateUser(array $data, string $intent): RedirectResponse
     {
-        if (empty($data['email'])) {
-            return $this->redirectWithError($intent, 'Akun pihak ketiga tidak memberikan alamat email yang valid.');
+        if (empty($data['email']) || trim((string) ($data['provider_id'] ?? '')) === '') {
+            return $this->redirectWithError($intent, 'Akun pihak ketiga tidak memberikan identitas atau alamat email yang valid.');
         }
 
         // 1. Search by provider and provider_id
@@ -241,14 +269,14 @@ class SocialAuthController extends Controller
             $emailUser = User::query()->where('email', $data['email'])->first();
 
             if ($emailUser) {
-                // Block automatic linking for admin accounts — admins must link OAuth via profile settings
-                if ($emailUser->isAdmin()) {
-                    Log::warning('OAuth auto-link blocked for admin account', [
+                // Block automatic linking for admin and PPID staff accounts
+                if ($emailUser->isAdmin() || Access::staff($emailUser)) {
+                    Log::warning('OAuth auto-link blocked for privileged account', [
                         'email' => $data['email'],
                         'provider' => $data['provider'],
                     ]);
 
-                    return $this->redirectWithError($intent, 'Akun admin tidak dapat dihubungkan otomatis melalui login sosial. Silakan login dengan email dan password, lalu hubungkan akun sosial melalui pengaturan profil.');
+                    return $this->redirectWithError($intent, 'Akun admin atau petugas PPID tidak dapat dihubungkan otomatis melalui login sosial. Silakan login dengan email dan password.');
                 }
 
                 $user = $emailUser;
@@ -287,12 +315,14 @@ class SocialAuthController extends Controller
             return $this->redirectWithError('admin', 'Akun ini terdaftar sebagai Member, tetapi tidak memiliki izin akses panel Admin CMS.');
         }
 
-        // Establish session login
+        // Clear any stale cached admin token before establishing the new session
+        request()->session()->forget(['admin_spa_token', 'admin_spa_token_user_id']);
         Auth::login($user, true);
         if ($user->isAdmin()) {
             $user->tokens()->where('name', 'admin-spa')->delete();
             $token = $user->createToken('admin-spa')->plainTextToken;
             request()->session()->put('admin_spa_token', $token);
+            request()->session()->put('admin_spa_token_user_id', $user->id);
         }
         request()->session()->regenerate();
         request()->session()->save();
