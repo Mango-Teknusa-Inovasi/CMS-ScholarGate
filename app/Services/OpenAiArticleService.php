@@ -57,7 +57,7 @@ class OpenAiArticleService
 
     public function testConnection(?string $apiKey = null, ?string $model = null, ?string $baseUrl = null): array
     {
-        return (new AiClient)->testConnection($apiKey, $model, $baseUrl);
+        return (new AiClient)->testConnection(apiKey: $apiKey, baseUrl: $baseUrl, model: $model);
     }
 
     public function generateArticle(array $context): array

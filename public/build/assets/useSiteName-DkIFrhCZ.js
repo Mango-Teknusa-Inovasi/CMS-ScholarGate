@@ -1,0 +1,1 @@
+import{i}from"./vendor-react-Qrp_CVMJ.js";import{n}from"./vendor-query-DweNrYLt.js";import{t}from"./api-BsD6YFKB.js";function r(){let r=``;try{r=(i().props?.app?.name||``).trim()}catch{}let{data:e}=n({queryKey:[`settings`],queryFn:async()=>(await t.get(`/settings/public`)).data,staleTime:6e4});return e?.site_name?.trim()||r||`Portal Resmi`}export{r as t};

@@ -1,0 +1,1 @@
+import{A as e,a,r}from"./app-D_i82kuG.js";import{p as n}from"./vendor-motion-Cxp-DYEb.js";var i=n();function t({html:n,plainFallback:t=!1,className:o,as:s=`div`}){let c=t?r(n):a(n);return c?i.jsx(s,{className:e(o),dangerouslySetInnerHTML:{__html:c}}):null}export{t};

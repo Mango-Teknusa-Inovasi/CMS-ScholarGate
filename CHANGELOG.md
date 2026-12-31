@@ -5,6 +5,27 @@ All notable changes to **ScholarGate** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.3] - 2027-01-01
+
+### Security
+- **AI, OAuth & OIDC Secret Isolation + SSRF Protection**:
+  - Expanded `PublicSettings::SUPER_ADMIN_ONLY_KEYS` to include `openai_api_key`, `openai_base_url`, `auth_social_*_client_secret`, and `auth_social_oidc_*_url` so `editor` accounts cannot read plaintext secrets or redirect AI/OIDC endpoints.
+  - Added `AiClient::readSecret()` (decrypts `Crypt::encryptString()` values with legacy plaintext fallback) and `AiClient::validateExternalUrl()` (requires `https`, rejects userinfo, loopback/private/reserved IPs, and checks DNS resolution to mitigate DNS rebinding).
+  - Enforced `validateExternalUrl()` and `readSecret()` across `AiClient::callOpenAiApi()`, `AiClient::testConnection()` (with `allow_redirects => false`), `RagChatbot::semanticScores()`, and `SocialAuthController` (OIDC auth/token/userinfo endpoints and Socialite secrets).
+- **Reverse Proxy Hardening**:
+  - Replaced unconditional `$middleware->trustProxies(at: '*')` in `bootstrap/app.php` with configurable `TRUSTED_PROXIES` environment variable (defaults to empty / do not trust arbitrary proxy headers).
+- **Removed Hardcoded Default Credentials**:
+  - Updated `CreateAdminCommand` (`scholargate:admin`) to remove the hardcoded `PasswordAdmin123` default, prompt via hidden input (`$this->secret()`), enforce a 10-character minimum, revoke existing tokens on reset, and stop printing plaintext passwords to CLI output.
+  - Cleared default `SEED_ADMIN_PASSWORD` and `SEED_MEMBER_PASSWORD` values in `.env.example` and documented `TRUSTED_PROXIES`.
+
+### Fixed
+- **Swapped `testConnection()` Arguments**:
+  - Fixed parameter order mismatch (`$model` vs `$baseUrl`) across `ArticleAiController::testConnection()`, `OpenAiArticleService::testConnection()`, and `AiClient::testConnection()` using explicit named arguments.
+
+### Added
+- **Full Hosting Migration Guide**:
+  - Added `docs/MIGRATION.md` covering zero-data-loss migration (`APP_KEY` preservation, Portable JSON v3 / SQL dump, media & PPID archive, FTPS/Plesk & VPS checklist, Nginx upload hardening, and cron setup).
+
 ## [2.5.2] - 2026-12-30
 
 ### Security

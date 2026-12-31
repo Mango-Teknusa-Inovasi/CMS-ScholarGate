@@ -35,8 +35,13 @@ return Application::configure(basePath: dirname(__DIR__))
             // keep empty — all mutating routes need CSRF or Bearer
         ]);
 
-        // Di belakang reverse proxy (nginx/caddy/cloudflare)
-        $middleware->trustProxies(at: '*');
+        // Reverse proxy tepercaya (konfigurasi via env TRUSTED_PROXIES, pisahkan koma; kosong = tidak percaya proxy sembarangan)
+        $trustedProxies = trim((string) env('TRUSTED_PROXIES', ''));
+        if ($trustedProxies === '*') {
+            $middleware->trustProxies(at: '*');
+        } elseif ($trustedProxies !== '') {
+            $middleware->trustProxies(at: array_map('trim', explode(',', $trustedProxies)));
+        }
 
         $middleware->redirectGuestsTo(fn (Request $request) => $request->is('admin') || $request->is('admin/*')
             ? route('admin.login')

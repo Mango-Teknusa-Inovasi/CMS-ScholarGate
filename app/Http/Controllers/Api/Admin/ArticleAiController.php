@@ -105,7 +105,7 @@ class ArticleAiController extends Controller
         $model = $request->string('openai_model')->toString() ?: null;
         $baseUrl = $request->string('openai_base_url')->toString() ?: null;
 
-        $result = $aiService->testConnection($apiKey, $model, $baseUrl);
+        $result = $aiService->testConnection(apiKey: $apiKey, model: $model, baseUrl: $baseUrl);
 
         return response()->json($result, $result['ok'] ? 200 : 422);
     }

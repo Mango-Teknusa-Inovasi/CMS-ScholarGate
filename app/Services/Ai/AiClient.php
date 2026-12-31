@@ -3,6 +3,7 @@
 namespace App\Services\Ai;
 
 use App\Models\Setting;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
@@ -187,17 +188,79 @@ RULES;
     }
 
     /**
+     * Baca secret setting yang mungkin disimpan terenkripsi (Crypt::encryptString)
+     * dengan fallback plaintext untuk nilai legacy.
+     */
+    public static function readSecret(string $key, string $default = ''): string
+    {
+        $raw = trim((string) Setting::getValue($key, $default));
+        if ($raw === '') {
+            return '';
+        }
+
+        try {
+            return trim(Crypt::decryptString($raw));
+        } catch (\Throwable) {
+            return $raw;
+        }
+    }
+
+    /**
+     * Validasi URL endpoint eksternal (AI / OIDC) untuk mencegah SSRF ke jaringan lokal/metadata.
+     */
+    public static function validateExternalUrl(string $url, string $label = 'URL endpoint'): string
+    {
+        $trimmed = trim($url);
+        $parts = parse_url($trimmed);
+        if (! is_array($parts)) {
+            throw new \InvalidArgumentException("{$label} tidak valid.");
+        }
+
+        $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+        if ($scheme !== 'https') {
+            throw new \InvalidArgumentException("{$label} wajib menggunakan HTTPS.");
+        }
+
+        if (isset($parts['user']) || isset($parts['pass'])) {
+            throw new \InvalidArgumentException("{$label} tidak boleh memuat kredensial di dalam URL.");
+        }
+
+        $host = strtolower(trim((string) ($parts['host'] ?? ''), '[]'));
+        if ($host === '' || in_array($host, ['localhost', '127.0.0.1', '::1', '0.0.0.0'], true) || str_ends_with($host, '.local') || str_ends_with($host, '.internal')) {
+            throw new \InvalidArgumentException("{$label} tidak boleh mengarah ke jaringan lokal atau internal.");
+        }
+
+        if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
+            if (filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+                throw new \InvalidArgumentException("{$label} harus mengarah ke IP publik.");
+            }
+        } else {
+            $ips = @gethostbynamel($host);
+            if (is_array($ips)) {
+                foreach ($ips as $ip) {
+                    if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+                        throw new \InvalidArgumentException("{$label} tidak boleh mengarah ke IP lokal atau internal.");
+                    }
+                }
+            }
+        }
+
+        return rtrim($trimmed, '/');
+    }
+
+    /**
      * Eksekusi HTTP Call ke OpenAI-compatible endpoint.
      */
     public static function callOpenAiApi(array $messages, float $temperature = 0.7, ?string $responseFormat = null): string
     {
-        $apiKey = trim((string) Setting::getValue('openai_api_key', env('OPENAI_API_KEY', '')));
+        $apiKey = self::readSecret('openai_api_key', (string) env('OPENAI_API_KEY', ''));
         if ($apiKey === '') {
             throw new \RuntimeException('OpenAI API Key belum dikonfigurasi. Silakan masukkan API Key di menu Pengaturan > Integrasi AI.');
         }
 
         $model = trim((string) Setting::getValue('openai_model', 'gpt-4o-mini')) ?: 'gpt-4o-mini';
-        $baseUrl = trim((string) Setting::getValue('openai_base_url', 'https://api.openai.com/v1')) ?: 'https://api.openai.com/v1';
+        $rawBaseUrl = self::readSecret('openai_base_url', 'https://api.openai.com/v1') ?: 'https://api.openai.com/v1';
+        $baseUrl = self::validateExternalUrl($rawBaseUrl, 'OpenAI Base URL');
         $endpoint = rtrim($baseUrl, '/').'/chat/completions';
 
         $payload = [
@@ -235,16 +298,24 @@ RULES;
 
     public function testConnection(?string $apiKey = null, ?string $baseUrl = null, ?string $model = null): array
     {
-        $key = $apiKey ? trim($apiKey) : trim((string) Setting::getValue('openai_api_key', env('OPENAI_API_KEY', '')));
+        $key = $apiKey ? trim($apiKey) : self::readSecret('openai_api_key', (string) env('OPENAI_API_KEY', ''));
         if ($key === '') {
             return ['ok' => false, 'message' => 'API Key belum diisi.'];
         }
 
-        $endpoint = rtrim($baseUrl ?: trim((string) Setting::getValue('openai_base_url', 'https://api.openai.com/v1')) ?: 'https://api.openai.com/v1', '/').'/chat/completions';
+        $rawBaseUrl = $baseUrl ?: (self::readSecret('openai_base_url', 'https://api.openai.com/v1') ?: 'https://api.openai.com/v1');
+        try {
+            $safeBase = self::validateExternalUrl($rawBaseUrl, 'OpenAI Base URL');
+        } catch (\InvalidArgumentException $e) {
+            return ['ok' => false, 'message' => $e->getMessage()];
+        }
+
+        $endpoint = rtrim($safeBase, '/').'/chat/completions';
         $targetModel = $model ?: trim((string) Setting::getValue('openai_model', 'gpt-4o-mini')) ?: 'gpt-4o-mini';
 
         try {
             $response = Http::withToken($key)
+                ->withOptions(['allow_redirects' => false])
                 ->timeout(10)
                 ->post($endpoint, [
                     'model' => $targetModel,

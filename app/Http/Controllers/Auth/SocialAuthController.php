@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Auth;
 use App\Http\Controllers\Controller;
 use App\Models\Setting;
 use App\Models\User;
+use App\Services\Ai\AiClient;
 use App\Services\Ppid\Access;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -114,8 +115,8 @@ class SocialAuthController extends Controller
         }
 
         $clientId = Setting::getValue('auth_social_oidc_client_id');
-        $authUrl = Setting::getValue('auth_social_oidc_auth_url');
-        $baseUrl = rtrim((string) Setting::getValue('auth_social_oidc_base_url'), '/');
+        $authUrl = AiClient::readSecret('auth_social_oidc_auth_url');
+        $baseUrl = rtrim(AiClient::readSecret('auth_social_oidc_base_url'), '/');
 
         if (! $authUrl && $baseUrl) {
             $authUrl = $baseUrl.'/protocol/openid-connect/auth';
@@ -123,6 +124,12 @@ class SocialAuthController extends Controller
 
         if (! $clientId || ! $authUrl) {
             return $this->redirectWithError('member', 'Konfigurasi SSO OIDC belum lengkap di Admin Settings.');
+        }
+
+        try {
+            $authUrl = AiClient::validateExternalUrl($authUrl, 'OIDC Authorization URL');
+        } catch (\InvalidArgumentException $e) {
+            return $this->redirectWithError('member', $e->getMessage());
         }
 
         $state = Str::random(40);
@@ -172,10 +179,10 @@ class SocialAuthController extends Controller
         }
 
         $clientId = Setting::getValue('auth_social_oidc_client_id');
-        $clientSecret = Setting::getValue('auth_social_oidc_client_secret');
-        $tokenUrl = Setting::getValue('auth_social_oidc_token_url');
-        $userinfoUrl = Setting::getValue('auth_social_oidc_userinfo_url');
-        $baseUrl = rtrim((string) Setting::getValue('auth_social_oidc_base_url'), '/');
+        $clientSecret = AiClient::readSecret('auth_social_oidc_client_secret');
+        $tokenUrl = AiClient::readSecret('auth_social_oidc_token_url');
+        $userinfoUrl = AiClient::readSecret('auth_social_oidc_userinfo_url');
+        $baseUrl = rtrim(AiClient::readSecret('auth_social_oidc_base_url'), '/');
 
         if (! $tokenUrl && $baseUrl) {
             $tokenUrl = $baseUrl.'/protocol/openid-connect/token';
@@ -186,6 +193,13 @@ class SocialAuthController extends Controller
 
         if (! $clientId || ! $clientSecret || ! $tokenUrl) {
             return $this->redirectWithError($intent, 'Konfigurasi endpoint token OIDC belum lengkap.');
+        }
+
+        try {
+            $tokenUrl = AiClient::validateExternalUrl($tokenUrl, 'OIDC Token URL');
+            $userinfoUrl = AiClient::validateExternalUrl($userinfoUrl ?: $baseUrl.'/userinfo', 'OIDC Userinfo URL');
+        } catch (\InvalidArgumentException $e) {
+            return $this->redirectWithError($intent, $e->getMessage());
         }
 
         $redirectUri = route('social.callback', ['provider' => 'oidc']);
@@ -341,7 +355,7 @@ class SocialAuthController extends Controller
     {
         $clientId = Setting::getValue("auth_social_{$provider}_client_id")
             ?: config("services.{$provider}.client_id");
-        $clientSecret = Setting::getValue("auth_social_{$provider}_client_secret")
+        $clientSecret = AiClient::readSecret("auth_social_{$provider}_client_secret")
             ?: config("services.{$provider}.client_secret");
 
         Config::set("services.{$provider}", [

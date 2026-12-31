@@ -234,7 +234,7 @@ PROMPT;
     private function semanticScores(string $query, array $chunks): ?array
     {
         $model = trim((string) Setting::getValue('openai_embedding_model', env('OPENAI_EMBEDDING_MODEL', '')));
-        $apiKey = trim((string) Setting::getValue('openai_api_key', env('OPENAI_API_KEY', '')));
+        $apiKey = AiClient::readSecret('openai_api_key', (string) env('OPENAI_API_KEY', ''));
         if ($model === '' || $apiKey === '' || $chunks === []) {
             return null;
         }
@@ -255,7 +255,8 @@ PROMPT;
             }
         }
         $chunks = array_map(fn (int $index) => $chunks[$index], $selectedIndexes);
-        $baseUrl = rtrim(trim((string) Setting::getValue('openai_base_url', env('OPENAI_BASE_URL', 'https://api.openai.com/v1'))), '/');
+        $rawBaseUrl = AiClient::readSecret('openai_base_url', (string) env('OPENAI_BASE_URL', 'https://api.openai.com/v1'));
+        $baseUrl = AiClient::validateExternalUrl($rawBaseUrl, 'OpenAI Base URL');
 
         try {
             $texts = ['query:'.$query];
